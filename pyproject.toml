@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hd"
+version = "2.0.0"
+description = "HD VidaDial - Herramienta de automatización médica (arquitectura modular)"
+authors = [
+    {name = "VidaDial Team", email = "team@vidadial.com"}
+]
+readme = "README.md"
+requires-python = ">=3.8"
+license = "MIT"
+
+dependencies = [
+    "playwright>=1.40.0",
+    "python-dotenv>=1.0.0",
+    "pandas>=2.0.0",
+    "docx-mailmerge>=0.5.0",
+    "python-docx>=0.8.11",
+    "requests>=2.28.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+    "black>=23.0.0",
+    "mypy>=1.0.0",
+]
+
+[project.scripts]
+hd = "hd:main"
+
+[tool.setuptools]
+packages = ["core", "utils", "pages"]
+py-modules = ["hd"]
+
+[tool.black]
+line-length = 100
+target-version = ['py38', 'py39', 'py310', 'py311']
