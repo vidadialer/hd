@@ -836,6 +836,161 @@ def cmd_informe(args) -> int:
     return 0
 
 
+def cmd_programacion(args) -> int:
+    """Comando: hd programacion - Generar CSV de programación/seguimiento de pacientes"""
+    config = get_config()
+    logger = get_logger(__name__)
+    dm = DataManager()
+
+    logger.info("Comando programacion iniciado")
+
+    # 1. Cargar pacientes
+    if args.select:
+        patients = dm.load_selected_patients()
+        if not patients:
+            print("[X] No hay pacientes seleccionados")
+            print("    Ejecute: hd seleccionar")
+            return 1
+        print(f"[OK] Usando pacientes seleccionados: {len(patients)}")
+    else:
+        patients = dm.load_patients()
+        if not patients:
+            print("[X] No se encontró lista de pacientes")
+            print("    Ejecute: hd pacientes")
+            return 1
+        print(f"[OK] Pacientes cargados: {len(patients)}")
+
+    # 2. Filtrar si se especificaron criterios
+    if args.secuencia or args.turno or args.lado:
+        patients = PatientFilter.filter_patients(
+            patients,
+            secuencia=args.secuencia,
+            turno=args.turno,
+            lado=args.lado
+        )
+        print(f"[OK] Pacientes después de filtrar: {len(patients)}")
+
+    if not patients:
+        print("[X] No hay pacientes que coincidan con los filtros")
+        return 1
+
+    # 3. Recopilar datos de sesiones y acceso vascular
+    def get_rut_folder(rut: str) -> str:
+        """Normaliza RUT para nombre de carpeta"""
+        return rut.replace(".", "")
+
+    def get_latest_session(rut: str) -> Optional[Dict]:
+        """Obtiene la última sesión del paciente"""
+        folder = get_rut_folder(rut)
+        sesiones_path = config.data_dir / folder / "ficha" / "sesiones.json"
+
+        if not sesiones_path.exists():
+            return None
+
+        try:
+            data = dm.load_json(str(sesiones_path))
+            if data and "sessions" in data and len(data["sessions"]) > 0:
+                sessions = data["sessions"]
+                # Ordenar por fecha (DD-MM-YYYY)
+                def parse_date(s):
+                    try:
+                        d = s.get("DÍA", "01-01-1900")
+                        parts = d.split("-")
+                        return (int(parts[2]), int(parts[1]), int(parts[0]))
+                    except:
+                        return (1900, 1, 1)
+                sessions_sorted = sorted(sessions, key=parse_date, reverse=True)
+                return sessions_sorted[0]
+        except Exception as e:
+            logger.warning(f"Error leyendo sesiones de {rut}: {e}")
+        return None
+
+    def get_acceso_vascular(rut: str) -> str:
+        """Obtiene el tipo de acceso vascular activo"""
+        folder = get_rut_folder(rut)
+        av_path = config.data_dir / folder / "ficha" / "acceso_vascular.json"
+
+        if not av_path.exists():
+            return ""
+
+        try:
+            data = dm.load_json(str(av_path))
+            if data and "rows" in data and len(data["rows"]) > 0:
+                # Buscar acceso activo
+                for row in data["rows"]:
+                    if len(row) >= 3 and row[2] == "ACTIVO":
+                        return row[0]
+                # Si no hay activo, retornar el primero
+                if len(data["rows"][0]) >= 1:
+                    return data["rows"][0][0]
+        except Exception as e:
+            logger.warning(f"Error leyendo acceso vascular de {rut}: {e}")
+        return ""
+
+    # 4. Construir filas del CSV
+    rows = []
+    for patient in patients:
+        rut = patient.get("run", "")
+        nombres = patient.get("nombres", "")
+        apellidos = patient.get("apellidos", "")
+        ficha_id = patient.get("ficha_id", "")
+
+        # Construir URL de VidaDial
+        url = f"https://vidadial.app/pacientes/{ficha_id}/" if ficha_id else ""
+
+        session = get_latest_session(rut)
+        if session:
+            filtro = session.get("FILTRO", "")
+            pse = session.get("PESO SECO ESTIMADO", "")
+            qt = session.get("QT", "")
+            qb = session.get("QB", "")
+        else:
+            filtro = pse = qt = qb = ""
+
+        av = get_acceso_vascular(rut)
+
+        rows.append({
+            "RUT": rut,
+            "NOMBRE": nombres,
+            "APELLIDO": apellidos,
+            "FILTRO": filtro,
+            "PSE": pse,
+            "QT": qt,
+            "QB": qb,
+            "AV": av,
+            "URL": url
+        })
+
+    # 5. Escribir CSV
+    import csv
+    output_file = Path(args.output) if args.output else config.data_dir / "programacion.csv"
+
+    fieldnames = ["RUT", "NOMBRE", "APELLIDO", "FILTRO", "PSE", "QT", "QB", "AV", "URL"]
+
+    try:
+        with open(output_file, 'w', newline='', encoding='utf-8-sig') as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(rows)
+    except Exception as e:
+        print(f"[X] Error escribiendo CSV: {e}")
+        logger.error(f"Error escribiendo CSV: {e}")
+        return 1
+
+    # 6. Resumen
+    print("\n" + "="*60)
+    print("PROGRAMACIÓN GENERADA".center(60))
+    print("="*60)
+    print(f"Total pacientes: {len(rows)}")
+    con_datos = sum(1 for r in rows if r["FILTRO"])
+    sin_datos = len(rows) - con_datos
+    print(f"Con datos de sesión: {con_datos}")
+    print(f"Sin datos de sesión: {sin_datos}")
+    print(f"Archivo: {output_file}")
+    print("="*60 + "\n")
+
+    logger.info(f"Programacion generada: {len(rows)} pacientes -> {output_file}")
+    return 0
 
 
 def cmd_notas(args) -> int:
@@ -1402,6 +1557,211 @@ def cmd_pdf(args) -> int:
     return 0
 
 
+def detect_month_from_filename(filename: str) -> Optional[str]:
+    """
+    Detecta el mes del nombre de archivo.
+
+    Args:
+        filename: Nombre del archivo (ej: "program-exam-enero.xlsx")
+
+    Returns:
+        Nombre del mes en español (ej: "enero") o None si no se detecta
+    """
+    meses = {
+        'enero': 'enero', 'ene': 'enero',
+        'febrero': 'febrero', 'feb': 'febrero',
+        'marzo': 'marzo', 'mar': 'marzo',
+        'abril': 'abril', 'abr': 'abril',
+        'mayo': 'mayo', 'may': 'mayo',
+        'junio': 'junio', 'jun': 'junio',
+        'julio': 'julio', 'jul': 'julio',
+        'agosto': 'agosto', 'ago': 'agosto',
+        'septiembre': 'septiembre', 'sep': 'septiembre',
+        'octubre': 'octubre', 'oct': 'octubre',
+        'noviembre': 'noviembre', 'nov': 'noviembre',
+        'diciembre': 'diciembre', 'dic': 'diciembre'
+    }
+
+    filename_lower = filename.lower()
+    for key, value in meses.items():
+        if key in filename_lower:
+            return value
+
+    return None
+
+
+def cmd_cargar_examenes(args) -> int:
+    """
+    Comando: hd cargar_examenes - Carga exámenes desde CSV/Excel a VidaDial
+
+    Toma un archivo CSV o Excel con datos de laboratorio, usa el ExamenesMapper
+    para transformar los datos, y carga automáticamente los exámenes en el
+    formulario web de VidaDial para cada paciente del archivo.
+
+    Args:
+        --file, -f: Ruta al archivo CSV/Excel con datos de laboratorio (requerido)
+        --mes, -m: Mes a cargar (enero, febrero, etc.). Auto-detecta si no se especifica
+        --verbose: Logging detallado
+        --gui: Mostrar navegador (por defecto headless)
+    """
+    from utils import ExamenesMapper, clean_rut
+    from pages import ExamenesFormPage
+    import time
+
+    config = get_config()
+    logger = get_logger(__name__, args.verbose)
+    dm = DataManager()
+
+    # 1. Validar archivo
+    file_path = Path(args.file)
+    if not file_path.exists():
+        print(f"Error: Archivo no encontrado: {file_path}")
+        logger.error(f"File not found: {file_path}")
+        return 1
+
+    # 2. Detectar mes
+    mes = args.mes if args.mes else detect_month_from_filename(file_path.name)
+    if not mes:
+        print("Error: No se pudo detectar el mes del archivo.")
+        print("Use --mes para especificar el mes (ej: --mes enero)")
+        logger.error("Month not detected and not specified")
+        return 1
+
+    # 3. Cargar ExamenesMapper
+    try:
+        mapper = ExamenesMapper(file_path)
+        total_in_file = mapper.get_patient_count()
+        logger.info(f"Loaded Excel/CSV file with {total_in_file} patients")
+    except Exception as e:
+        print(f"Error cargando archivo: {e}")
+        logger.error(f"Error loading file: {e}", exc_info=True)
+        return 1
+
+    # 4. Obtener RUTs del archivo
+    ruts_archivo = mapper.get_all_patients_ruts()
+
+    # 5. Cargar patients.json para obtener URLs de ficha
+    try:
+        patients_all = dm.load_patients()
+    except Exception as e:
+        print(f"Error cargando patients.json: {e}")
+        print("Ejecute primero: hd pacientes")
+        logger.error(f"Error loading patients.json: {e}")
+        return 1
+
+    patients_dict = {clean_rut(p['run']): p for p in patients_all}
+
+    # 6. Filtrar pacientes que existen en ambos lados
+    patients_to_process = []
+    for rut in ruts_archivo:
+        if rut in patients_dict:
+            patients_to_process.append(patients_dict[rut])
+        else:
+            logger.warning(f"RUT {rut} del archivo no encontrado en patients.json")
+
+    if not patients_to_process:
+        print("Error: Ningún paciente del archivo coincide con patients.json")
+        logger.error("No matching patients found")
+        return 1
+
+    # 7. Mostrar información y confirmar
+    print()
+    print("=" * 70)
+    print(f"  CARGA DE EXÁMENES - {mes.upper()}")
+    print("=" * 70)
+    print(f"  Archivo       : {file_path.name}")
+    print(f"  Mes           : {mes}")
+    print(f"  Pacientes     : {len(patients_to_process)}")
+    print("=" * 70)
+    print()
+
+    # 8. Crear página autenticada
+    logger.info("Creating authenticated browser page")
+    p, browser, context, page = create_authenticated_page(headless=not args.gui)
+    exams_page = ExamenesFormPage(page)
+
+    # Navegar a home una vez para evitar pantalla de selección de usuario
+    page.goto(config.base_url, timeout=15000)
+    page.wait_for_load_state("networkidle")
+
+    success_count = 0
+    error_count = 0
+
+    try:
+        for i, patient in enumerate(patients_to_process, 1):
+            rut = patient.get('run', 'UNKNOWN')
+            nombre = patient.get('nombres', '')
+            apellido = patient.get('apellidos', '')
+            ficha_url = patient.get('ficha_url', '')
+
+            if not ficha_url:
+                print(f"[{i}/{len(patients_to_process)}] {nombre} {apellido} ({rut}) - [X] Sin URL de ficha")
+                logger.warning(f"Patient {rut} has no ficha_url")
+                error_count += 1
+                continue
+
+            print(f"[{i}/{len(patients_to_process)}] {nombre} {apellido} ({rut})", end=" ... ")
+            logger.info(f"Processing {i}/{len(patients_to_process)}: {rut}")
+
+            try:
+                # Obtener datos mapeados
+                exam_data = mapper.get_patient_data(rut)
+                if not exam_data:
+                    print("[X] Sin datos en archivo")
+                    logger.warning(f"No exam data for {rut}")
+                    error_count += 1
+                    continue
+
+                # Navegar a ficha
+                exams_page.navigate_to_ficha(ficha_url)
+
+                # Click en pestaña Exámenes
+                page.get_by_role("button", name="Exámenes").click()
+                page.wait_for_timeout(1000)
+
+                # Click en botón del mes (parte baja de tabla) para abrir modal
+                exams_page.click_month_button(mes)
+
+                # Dentro del modal: click "Agregar Exámenes" (opcional, puede estar ya visible)
+                exams_page.open_exams_form()
+
+                # Llenar inputs
+                filled_count = exams_page.fill_exam_inputs(exam_data, mes)
+
+                # Guardar
+                exams_page.save_exams()
+
+                print(f"[OK] {filled_count} campos")
+                logger.info(f"Successfully loaded {filled_count} fields for {rut}")
+                success_count += 1
+
+            except Exception as e:
+                print(f"[X] Error: {str(e)[:50]}")
+                logger.error(f"Error processing {rut}: {e}", exc_info=True)
+                error_count += 1
+
+            # Pausa entre pacientes
+            time.sleep(1)
+
+    finally:
+        browser.close()
+        p.stop()
+        logger.info("Browser closed")
+
+    # 9. Resumen
+    print()
+    print("=" * 70)
+    print("  RESUMEN")
+    print("=" * 70)
+    print(f"  Exitosos  : {success_count}/{len(patients_to_process)}")
+    if error_count > 0:
+        print(f"  Errores   : {error_count}")
+    print("=" * 70)
+
+    logger.info(f"Command finished: {success_count} success, {error_count} errors")
+    return 0
+
+
 def cmd_config(args) -> int:
     """Comando: hd config - Configurar API keys"""
     config = get_config()
@@ -1588,6 +1948,21 @@ def setup_argparse() -> argparse.ArgumentParser:
     p_informe.add_argument('--templates', type=str,
                            help='Nombres parciales de plantillas separados por coma')
 
+    # Programacion
+    p_prog = subparsers.add_parser('programacion',
+                                   aliases=['seguimiento'],
+                                   help='Generar CSV de programación/seguimiento de pacientes')
+    p_prog.add_argument('--output', '-o', type=str,
+                        help='Archivo de salida (default: data/programacion.csv)')
+    p_prog.add_argument('--select', action='store_true',
+                        help='Usar solo pacientes seleccionados')
+    p_prog.add_argument('--secuencia', '-s', type=str,
+                        help='Filtrar por secuencia (lmv, mjs)')
+    p_prog.add_argument('--turno', '-t', type=str,
+                        help='Filtrar por turno (1, 2, 3)')
+    p_prog.add_argument('--lado', '-l', type=str,
+                        help='Filtrar por lado (a, b, c, r)')
+
     # Notas
     p_notas = subparsers.add_parser('notas',
                                     help='Escribir notas médicas en sesiones de pacientes')
@@ -1622,6 +1997,18 @@ def setup_argparse() -> argparse.ArgumentParser:
     # PDF
     subparsers.add_parser('pdf', help='Gestión de PDFs')
 
+    # Cargar Exámenes
+    p_cargar_examenes = subparsers.add_parser('cargar_examenes',
+                                              help='Carga exámenes desde CSV/Excel a VidaDial')
+    p_cargar_examenes.add_argument('--file', '-f', type=str, required=True,
+                                   help='Ruta al archivo CSV/Excel con datos de laboratorio')
+    p_cargar_examenes.add_argument('--mes', '-m', type=str,
+                                   help='Mes a cargar (enero, febrero, etc.). Auto-detecta si no se especifica')
+    p_cargar_examenes.add_argument('--verbose', action='store_true',
+                                   help='Logging detallado en consola')
+    p_cargar_examenes.add_argument('--gui', action='store_true',
+                                   help='Mostrar navegador (por defecto headless)')
+
     # Config
     subparsers.add_parser('config', help='Configurar API keys')
 
@@ -1652,10 +2039,13 @@ COMMAND_HANDLERS = {
     'sala': cmd_sala,
     'fichas': cmd_fichas,
     'informe': cmd_informe,
+    'programacion': cmd_programacion,
+    'seguimiento': cmd_programacion,  # Alias
     'notas': cmd_notas,
     'note_template': cmd_note_template,
     'plantilla_nota': cmd_note_template,  # Alias
     'pdf': cmd_pdf,
+    'cargar_examenes': cmd_cargar_examenes,
     'config': cmd_config,
     'seleccionar': cmd_seleccionar,
 }
