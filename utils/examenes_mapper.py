@@ -77,11 +77,11 @@ class ExamenesMapper:
         suffix = file_path.suffix.lower()
 
         if suffix == '.csv':
-            # Cargar CSV con encoding adecuado
-            self.df = pd.read_csv(file_path, encoding='utf-8-sig')
+            # Cargar CSV probando múltiples encodings (todo como string)
+            self.df = self._read_csv_with_fallback(file_path)
         elif suffix in ['.xlsx', '.xls']:
-            # Cargar Excel
-            self.df = pd.read_excel(file_path, sheet_name=sheet_name, engine='openpyxl')
+            # Cargar Excel (todo como string para evitar conversiones numéricas)
+            self.df = pd.read_excel(file_path, sheet_name=sheet_name, engine='openpyxl', dtype=str)
         else:
             raise ValueError(f"Formato no soportado: {suffix}. Use .csv, .xlsx o .xls")
 
@@ -90,6 +90,33 @@ class ExamenesMapper:
 
         # Crear índice por RUT limpio para búsqueda rápida
         self.df['RUT_LIMPIO'] = self.df['RUT'].apply(lambda x: clean_rut(str(x)))
+
+    def _read_csv_with_fallback(self, file_path: Path) -> pd.DataFrame:
+        """
+        Lee CSV probando múltiples encodings hasta encontrar uno que funcione.
+
+        Args:
+            file_path: Ruta al archivo CSV
+
+        Returns:
+            DataFrame con los datos del CSV
+
+        Raises:
+            ValueError: Si ningún encoding funciona
+        """
+        # Lista de encodings a probar (en orden de preferencia)
+        encodings = ['utf-8-sig', 'utf-8', 'latin-1', 'iso-8859-1', 'cp1252']
+
+        last_error = None
+        for encoding in encodings:
+            try:
+                # dtype=str para evitar conversiones numéricas (350 → 350.0)
+                return pd.read_csv(file_path, encoding=encoding, dtype=str)
+            except UnicodeDecodeError as e:
+                last_error = e
+                continue
+
+        raise ValueError(f"No se pudo decodificar el archivo CSV. Último error: {last_error}")
 
     def get_patient_data(self, rut: str) -> Optional[Dict[str, str]]:
         """

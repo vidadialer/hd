@@ -15,20 +15,21 @@ class ExamenesFormPage(BasePage):
         super().__init__(page)
         self.config = get_config()
 
-    def navigate_to_ficha(self, ficha_url: str):
+    def navigate_to_examenes(self, ficha_url: str):
         """
-        Navega a la ficha del paciente.
-        IMPORTANTE: Navega primero a home para evitar pantalla de selección de usuario.
+        Navega directamente a la pestaña de exámenes del paciente.
 
         Args:
-            ficha_url: URL de la ficha (puede ser relativa o absoluta)
+            ficha_url: URL de la ficha (ej: /pacientes/330/)
         """
-        # Navegar primero a home para evitar pantalla de selección
-        self.page.goto(self.config.base_url, timeout=15000)
-        self.page.wait_for_load_state("networkidle")
+        # Construir URL base
+        if ficha_url.startswith('http'):
+            base = ficha_url.rstrip('/')
+        else:
+            base = self.config.base_url + ficha_url.rstrip('/')
 
-        # Ahora sí navegar a ficha
-        full_url = self.config.base_url + ficha_url if not ficha_url.startswith('http') else ficha_url
+        # Ir directo a /examenes
+        full_url = f"{base}/examenes"
         self.page.goto(full_url, timeout=30000)
         self.page.wait_for_load_state("networkidle", timeout=30000)
 

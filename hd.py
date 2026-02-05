@@ -1712,12 +1712,8 @@ def cmd_cargar_examenes(args) -> int:
                     error_count += 1
                     continue
 
-                # Navegar a ficha
-                exams_page.navigate_to_ficha(ficha_url)
-
-                # Click en pestaña Exámenes
-                page.get_by_role("button", name="Exámenes").click()
-                page.wait_for_timeout(1000)
+                # Navegar directo a pestaña exámenes
+                exams_page.navigate_to_examenes(ficha_url)
 
                 # Click en botón del mes (parte baja de tabla) para abrir modal
                 exams_page.click_month_button(mes)
