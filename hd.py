@@ -54,6 +54,40 @@ GENERIC_NOTES = {
 }
 
 # ============================================================================
+# VALIDACIÓN Y NORMALIZACIÓN DE TURNOS
+# ============================================================================
+
+def normalize_turno(turno_input: Optional[str]) -> Optional[str]:
+    """
+    Normaliza el valor del turno a su forma numérica estándar ("1", "2", "3").
+    Acepta múltiples formatos:
+    - Números: "1", "2", "3"
+    - Abreviaturas: "m"/"mañana", "md"/"medio", "t"/"tarde"
+
+    Args:
+        turno_input: Valor del turno sin procesar (ej: "1", "mañana", "m", etc.)
+
+    Returns:
+        Valor normalizado ("1", "2", "3") o None si no es válido
+    """
+    if not turno_input:
+        return None
+
+    val = turno_input.strip().lower()
+
+    # Mapeos válidos
+    turno_map = {
+        '1': '1', 'm': '1', 'mañana': '1',
+        '2': '2', 'md': '2', 'medio': '2',
+        '3': '3', 't': '3', 'tarde': '3'
+    }
+
+    if val in turno_map:
+        return turno_map[val]
+
+    return None
+
+# ============================================================================
 # COMMAND MODULES - Cada comando tiene su propia función
 # ============================================================================
 
@@ -290,6 +324,15 @@ def cmd_sala(args) -> int:
         print(f"Error: {config.state_file} no encontrado. Ejecuta 'hd login' primero.")
         return 1
 
+    # Validar y normalizar parámetro de turno
+    turno_filter = None
+    if hasattr(args, 'turno') and args.turno:
+        turno_filter = normalize_turno(args.turno)
+        if not turno_filter:
+            print(f"Error: Turno inválido '{args.turno}'")
+            print("Turnos válidos: 1/m/mañana, 2/md/medio, 3/t/tarde")
+            return 1
+
     # Directorio de salida
     output_dir = config.data_dir / "sala"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -299,6 +342,8 @@ def cmd_sala(args) -> int:
     output_file = output_dir / f"sala_{timestamp}.json"
 
     logger.info("Iniciando scraping de sala")
+    if turno_filter:
+        logger.info(f"Filtrando por turno: {turno_filter}")
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -361,6 +406,11 @@ def cmd_sala(args) -> int:
                             enriched_distribution.append(item)
                     else:
                         enriched_distribution.append(item)
+
+                # Filtrar por turno si se especificó
+                if turno_filter:
+                    enriched_distribution = [d for d in enriched_distribution if d.get("turno") == turno_filter]
+                    print(f"[OK] Filtrados a turno {turno_filter}: {len(enriched_distribution)} pacientes")
 
                 # Ordenar
                 enriched_distribution = PatientFilter.sort_patients(enriched_distribution)
@@ -1137,14 +1187,31 @@ def cmd_notas(args) -> int:
 
     if markdown_file:
         # Si es archivo markdown, filtrar por los tags encontrados en el archivo
-        tags_list = list(notes_by_tag.keys())
-        print(f"[OK] Filtrando por tags del archivo: {len(tags_list)} pacientes")
-        logger.info(f"Filtering by markdown file tags: {len(tags_list)} patients")
+        tags_from_markdown = list(notes_by_tag.keys())
+        print(f"[OK] Tags encontrados en archivo: {len(tags_from_markdown)} pacientes")
+        logger.info(f"Tags found in markdown file: {len(tags_from_markdown)} patients")
 
-        for patient in sala_data:
-            patient_tag = patient.get('tag', '')
-            if patient_tag in notes_by_tag:
-                filtered_patients.append(patient)
+        # Aplicar filtro --tags si se especifica (NUEVO: respetar --tags con markdown)
+        if args.tags:
+            tags_list = [t.strip().lower() for t in args.tags.split(',')]
+            print(f"[OK] Filtrando además por tags: {tags_list}")
+            logger.info(f"Additionally filtering by tags: {tags_list}")
+
+            for patient in sala_data:
+                patient_tag = patient.get('tag', '')
+                # Debe estar en el archivo markdown Y coincidir con --tags
+                if patient_tag in notes_by_tag:
+                    patient_tag_lower = patient_tag.lower()
+                    for tag in tags_list:
+                        if tag in patient_tag_lower:
+                            filtered_patients.append(patient)
+                            break
+        else:
+            # Sin --tags, incluir todos los del archivo markdown
+            for patient in sala_data:
+                patient_tag = patient.get('tag', '')
+                if patient_tag in notes_by_tag:
+                    filtered_patients.append(patient)
     elif args.tags:
         # Tags separados por coma
         tags_list = [t.strip().lower() for t in args.tags.split(',')]
@@ -1202,7 +1269,7 @@ def cmd_notas(args) -> int:
         formatted_note = f"{timestamp} {note_text}"
         print(f"\n[OK] Nota a escribir:\n{formatted_note}\n")
     else:
-        print(f"\n[OK] Notas personalizadas por paciente (con timestamp)\n")
+        print(f"\n[OK] Notas desde archivo (sin timestamp automático)\n")
 
     # 6. Verificar state.json
     if not config.state_file.exists():
@@ -1286,8 +1353,8 @@ def cmd_notas(args) -> int:
                         print("  [!] No se encontró nota para este paciente en el archivo")
                         logger.warning(f"No note found for {patient_tag}")
                         continue
-                    # Agregar timestamp a la nota del paciente
-                    current_formatted_note = f"{timestamp} {patient_note_text}"
+                    # NO agregar timestamp cuando viene de archivo markdown
+                    current_formatted_note = patient_note_text
                 else:
                     current_formatted_note = formatted_note
 
@@ -1931,7 +1998,9 @@ def setup_argparse() -> argparse.ArgumentParser:
                             help='Habilitar logging verbose en consola')
 
     # Sala
-    subparsers.add_parser('sala', help='Scrape distribución de sala de diálisis')
+    p_sala = subparsers.add_parser('sala', help='Scrape distribución de sala de diálisis')
+    p_sala.add_argument('--turno', type=str, default=None,
+                        help='Filtrar por turno (1/m/mañana, 2/md/medio, 3/t/tarde)')
 
     # Fichas
     p_fichas = subparsers.add_parser('fichas', help='Procesar fichas de pacientes')

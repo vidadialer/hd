@@ -55,8 +55,13 @@ hd logout
 # Lista completa de pacientes
 hd pacientes
 
-# Distribución de sala
+# Distribución de sala (todos los turnos)
 hd sala
+
+# Distribución de sala (filtrado por turno)
+hd sala --turno 1         # Turno Mañana (también: --turno m o --turno mañana)
+hd sala --turno 2         # Turno Medio día (también: --turno md o --turno medio)
+hd sala --turno 3         # Turno Tarde (también: --turno t o --turno tarde)
 
 # Sesiones individuales (todos los pacientes)
 hd sesiones
@@ -293,10 +298,9 @@ hd login
 
 # 2. Scrape datos básicos
 hd pacientes
-hd sala
 
-# 3. Seleccionar pacientes del turno 1, LMV
-hd seleccionar --secuencia lmv --turno 1
+# 3. Scrape distribución de sala para turno específico
+hd sala --turno 1
 
 # 4. Scrape sesiones
 hd sesiones --verbose
@@ -310,6 +314,8 @@ hd informe --templates "informe médico"
 # 7. Convertir a PDF
 hd pdf
 ```
+
+**Nota**: El comando `hd sala` ahora soporta filtrado por turno con `--turno`. Los archivos generados (sin importar el filtro) tienen el mismo nombre `sala_YYYYMMDD_HHMMSS.json` conteniendo solo los pacientes del turno especificado.
 
 ## 🐛 Debugging
 
