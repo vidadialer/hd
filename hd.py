@@ -1920,7 +1920,15 @@ def cmd_seleccionar(args) -> int:
     if hasattr(args, 'tags') and args.tags:
         tags = [t.strip() for t in args.tags.split(',')]
         count = selector.select_by_tags(tags)
-        print(f"[OK] Seleccionados {count} pacientes por tags")
+        print(f"[OK] Seleccionados {count} pacientes por tags\n")
+        
+        # Mostrar detalles de los pacientes seleccionados
+        selected_patients = selector.get_selected_patients()
+        for p in selected_patients:
+            run = p.get('run', '?')
+            nombres = p.get('nombres', '')
+            apellidos = p.get('apellidos', '')
+            print(f"  {run}: {nombres} {apellidos}")
 
     # Si hay quick_select
     elif hasattr(args, 'select') and args.select:
