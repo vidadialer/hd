@@ -98,19 +98,19 @@ class TestFormsTransformerFlattenPatient:
         assert "acceso_ubicacion" in result
 
     def test_flatten_tratamiento_farmacologico(self, temp_patient_dir):
-        """Mapea medicamentos a farmacos por tipo"""
+        """Mapea medicamentos activos a campos individuales con viñeta"""
         transformer = FormsTransformer(temp_patient_dir.parent)
         patient = {"run": "12345678-9"}
 
         result = transformer.flatten_patient_data(patient)
 
-        # Eritropoyetina -> farmaco_epo
-        assert "farmaco_epo" in result
-        assert "Eritropoyetina" in result["farmaco_epo"]
+        # Medicamentos activos en formato listado con viñeta
+        assert "medicamento_nombre" in result
+        assert "Eritropoyetina" in result["medicamento_nombre"]
+        assert "Venofer" in result["medicamento_nombre"]
 
-        # Venofer -> farmaco_fierro
-        assert "farmaco_fierro" in result
-        assert "Venofer" in result["farmaco_fierro"]
+        assert "medicamento_dosis" in result
+        assert "medicamento_estado" in result
 
     def test_flatten_examenes_latest_month(self, temp_patient_dir):
         """Carga examenes del mes mas reciente con datos"""
@@ -154,26 +154,25 @@ class TestFormsTransformerFlattenPatient:
 class TestFormsTransformerAddCompatibleFields:
     """Tests para _add_template_compatible_fields()"""
 
-    def test_adds_codigo_ficha_alias(self, temp_patient_dir):
-        """codigo_ficha es alias de ficha_id"""
+    def test_ficha_id_loaded(self, temp_patient_dir):
+        """ficha_id se carga desde informacion_general"""
         transformer = FormsTransformer(temp_patient_dir.parent)
         patient = {"run": "12345678-9"}
 
         result = transformer.flatten_patient_data(patient)
 
-        if "ficha_id" in result:
-            assert "codigo_ficha" in result
-            assert result["codigo_ficha"] == result["ficha_id"]
+        assert "ficha_id" in result
+        assert result["ficha_id"] == "HD-001"
 
-    def test_adds_diagnosticos_alias(self, temp_patient_dir):
-        """diagnosticos es alias de antecedentes_morbidos"""
+    def test_antecedentes_loaded(self, temp_patient_dir):
+        """antecedentes_morbidos se carga correctamente"""
         transformer = FormsTransformer(temp_patient_dir.parent)
         patient = {"run": "12345678-9"}
 
         result = transformer.flatten_patient_data(patient)
 
-        assert "diagnosticos" in result
-        assert result["diagnosticos"] == result["antecedentes_morbidos"]
+        assert "antecedentes_morbidos" in result
+        assert "Diabetes" in result["antecedentes_morbidos"]
 
     def test_infers_trocar_types(self, temp_patient_dir):
         """Infiere tipo de trocar desde acceso_tipo"""
@@ -186,42 +185,64 @@ class TestFormsTransformerAddCompatibleFields:
         assert result["trocar_nativa"] == "X"
         assert result["trocar_protesis"] == ""
 
-    def test_calculates_ingreso_total(self, temp_data_dir):
-        """Calcula ingreso_total (oral + parenteral)"""
+    def test_session_fields_from_ficha(self, temp_data_dir):
+        """Carga campos de sesión desde ficha/sesiones.json con nombres exactos"""
         rut = "22222222-2"
-        patient_dir = temp_data_dir / rut / "sesiones"
-        patient_dir.mkdir(parents=True)
+        ficha_dir = temp_data_dir / rut / "ficha"
+        ficha_dir.mkdir(parents=True)
 
-        # Crear sesion con ingresos
-        session = {
-            "session_details": {
-                "informacion_final": {
-                    "INGRESO ORAL": {"value": "200"},
-                    "INGRESO PARENTERAL": {"value": "100"}
+        # Crear ficha/sesiones.json con estructura real
+        sesiones = {
+            "labels": ["DÍA", "FILTRO", "QB", "HEPARINA I", "HEPARINA M",
+                        "PESO SECO ESTIMADO", "ANGOR", "HIPOTENSION"],
+            "sessions": [
+                {
+                    "DÍA": "01-02-2026",
+                    "FILTRO": "E210",
+                    "QB": "300",
+                    "HEPARINA I": "25",
+                    "HEPARINA M": "50",
+                    "PESO SECO ESTIMADO": "73.5",
+                    "ANGOR": "NO",
+                    "HIPOTENSION": "NO"
                 }
-            }
+            ]
         }
-        with open(patient_dir / "20240115_sesion.json", 'w') as f:
-            json.dump(session, f)
+        with open(ficha_dir / "sesiones.json", 'w', encoding='utf-8') as f:
+            json.dump(sesiones, f)
 
         transformer = FormsTransformer(temp_data_dir)
         result = transformer.flatten_patient_data({"run": rut})
 
-        assert "ingreso_total" in result
-        # 200 + 100 = 300
-        assert float(result["ingreso_total"]) == 300.0
+        # Campos con nombres exactos de la plantilla
+        assert result["FILTRO"] == "E210"
+        assert result["QB"] == "300"
+        assert result["HEPARINA I"] == "25"
+        assert result["HEPARINA M"] == "50"
+        assert result["PESO SECO ESTIMADO"] == "73.5"
+        assert result["ANGOR"] == "NO"
+        assert result["HIPOTENSION"] == "NO"
 
-    def test_adds_empty_complication_fields(self, temp_patient_dir):
-        """Agrega campos de complicaciones vacios por defecto"""
-        transformer = FormsTransformer(temp_patient_dir.parent)
-        patient = {"run": "12345678-9"}
+    def test_complication_fields_from_ficha_sesiones(self, temp_data_dir):
+        """Complicaciones vienen de ficha/sesiones.json, no como defaults vacíos"""
+        rut = "33333333-3"
+        ficha_dir = temp_data_dir / rut / "ficha"
+        ficha_dir.mkdir(parents=True)
 
-        result = transformer.flatten_patient_data(patient)
+        sesiones = {
+            "labels": ["DÍA", "ANGOR", "CALAMBRES", "HIPOTENSION"],
+            "sessions": [
+                {"DÍA": "01-02-2026", "ANGOR": "NO", "CALAMBRES": "SI", "HIPOTENSION": "NO"}
+            ]
+        }
+        with open(ficha_dir / "sesiones.json", 'w', encoding='utf-8') as f:
+            json.dump(sesiones, f)
 
-        complications = ['ANGOR', 'CALAMBRES', 'HIPOTENSION', 'NAUSEAS']
-        for field in complications:
-            assert field in result
-            assert result[field] == ""
+        transformer = FormsTransformer(temp_data_dir)
+        result = transformer.flatten_patient_data({"run": rut})
+
+        assert result["CALAMBRES"] == "SI"
+        assert result["ANGOR"] == "NO"
 
 
 class TestFormsTransformerFlattenSession:
