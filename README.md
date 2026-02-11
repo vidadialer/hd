@@ -1,438 +1,203 @@
 # HD VidaDial
 
-Herramienta de automatización médica para centros de hemodiálisis. Automatiza scraping de datos de pacientes, generación de documentos, y escritura de notas médicas en la plataforma VidaDial.
+Aplicacion para apoyar trabajo clinico en hemodialisis con automatizacion de tareas en VidaDial:
 
-## ✨ Características
+- Lectura de pacientes y sesiones.
+- Escritura de notas medicas.
+- Generacion de documentos Word y PDF.
 
-- **Arquitectura modular**: Punto de entrada único con comandos integrados
-- **18+ comandos**: Login, scraping, generación de informes, notas médicas
-- **Automatización web**: Playwright para interacción con VidaDial
-- **Gestión de pacientes**: Filtrado por secuencia, turno, lado, y tags
-- **Generación de documentos**: Mail merge con plantillas Word
-- **Logging completo**: Sistema centralizado de logs para debugging
-- **Conversión DOCX→PDF**: Procesamiento automático de documentos
+Este README esta orientado a personal medico y administrativo, con pasos simples.
 
-## 🚀 Instalación
+## Aviso de responsabilidad y uso
 
-### 1. Instalar el paquete
+Uso privado y restringido.
 
-```bash
+- Esta herramienta es de uso interno para medicos del centro.
+- Se entiende que será usado con aprobacion de Administracion bajo la responsabilidad de quien lo use.
+- No reemplaza criterio clinico ni protocolos institucionales.
+- El usuario final es responsable de validar la informacion antes de registrar o firmar documentos clinicos.
+
+## 1. Requisito obligatorio antes de instalar HD
+
+Primero debe instalar Python en su computador.  
+Sin Python, la aplicacion **no se puede instalar**.
+
+- Recomendado: **Python 3.14.3 (64-bit)**.
+- Compatibilidad de este repo verificada localmente con Python 3.14.3 el **11 de febrero de 2026**.
+- Enlace oficial (pagina de descarga):
+  - https://www.python.org/downloads/release/python-3143/
+- Enlace directo instalador Windows 64-bit:
+  - https://www.python.org/ftp/python/3.14.3/python-3.14.3-amd64.exe
+
+Durante la instalacion de Python:
+
+1. Marque la opcion `Add python.exe to PATH`.
+2. Haga clic en `Install Now`.
+
+## 2. Instalacion de HD (Windows)
+
+Abra **PowerShell** dentro de la carpeta del proyecto y ejecute:
+
+```powershell
 pip install -r requirements.txt
 pip install -e .
-```
-
-Esto crea el comando `hd` disponible globalmente.
-
-### 2. Instalar navegadores Playwright
-
-```bash
 playwright install chromium
 ```
 
-### 3. Configurar API keys (opcional)
+Cuando termina, queda disponible el comando:
 
-```bash
-hd config
+```powershell
+hd --help
 ```
 
-## 📋 Comandos Principales
+## 3. Primer uso (pasos clinicos)
 
-### Autenticación
+1. Iniciar sesion en VidaDial:
 
-```bash
-# Iniciar sesión (modo GUI)
+```powershell
 hd login
-
-# Iniciar sesión (modo headless)
-hd login --headless
-
-# Cerrar sesión
-hd logout
 ```
 
-### Scraping de Datos
+2. Cargar lista de pacientes:
 
-```bash
-# Lista completa de pacientes
+```powershell
 hd pacientes
-
-# Distribución de sala (todos los turnos)
-hd sala
-
-# Distribución de sala (filtrado por turno)
-hd sala --turno 1         # Turno Mañana (también: --turno m o --turno mañana)
-hd sala --turno 2         # Turno Medio día (también: --turno md o --turno medio)
-hd sala --turno 3         # Turno Tarde (también: --turno t o --turno tarde)
-
-# Sesiones individuales (todos los pacientes)
-hd sesiones
-
-### Selección de Pacientes
-
-```bash
-# Selector interactivo CLI
-hd seleccionar
-
-# Filtrar por secuencia, turno y lado
-hd seleccionar --secuencia lmv --turno 1 --lado a
-
-# Forma abreviada
-hd seleccionar -s lmv -t 1 -l a
-
-# Seleccionar por tags
-hd seleccionar --tags "#juan,#maria"
 ```
 
-**Valores de filtros:**
+3. Cargar distribucion de sala:
 
-- **Secuencia**: `lmv` (Lunes-Miércoles-Viernes) o `mjs` (Martes-Jueves-Sábado)
-- **Turno**: `1` (Mañana), `2` (Medio día), `3` (Tarde)
-- **Lado**: `a`, `b`, `c`, `r` (basado en número de monitor)
-
-### Notas Médicas
-
-```bash
-# Escribir nota por tag
-hd notas "Paciente estable" --tags "#paciente"
-
-# Escribir nota con filtros
-hd notas "Evolución favorable" --secuencia lmv --turno 1
-
-# Usar preset genérico
-hd notas --preset inicio --tags "#paciente"
-
-# Mostrar navegador (default: headless)
-hd notas "Nota médica" --tags "#paciente" --gui
-
-# Sobreescribir en lugar de agregar
-hd notas "Nueva nota completa" --tags "#paciente" --overwrite
-
-# Incluir pacientes ausentes
-hd notas "Llamar a paciente" --tags "#paciente" --include-absent
-```
-
-**Presets disponibles:**
-
-- `inicio`: Nota de ingreso a sala
-- `intermedio`: Nota de evolución durante sesión
-- `salida`: Nota de egreso
-- `completa`: Nota completa de inicio a fin
-
-**Comportamiento de notas:**
-
-- Por defecto **agrega** (append) al final de notas existentes
-- Añade timestamp automático (HH:MM)
-- Omite pacientes ausentes (sin registro de HD)
-- Confirma antes de escribir a múltiples pacientes
-- Ejecuta en modo headless por defecto
-
-### Procesamiento de Fichas
-
-```bash
-# Procesar fichas de todos los pacientes
-hd fichas
-
-# Solo pacientes seleccionados
-hd fichas --select
-```
-
-**Secciones extraídas:**
-
-- Información General (datos demográficos, diagnósticos)
-- Acceso Vascular (tipo, ubicación, fechas)
-- Riesgo de Caída
-- Sesiones de Diálisis
-- Exámenes (laboratorio, imágenes)
-- Evaluaciones AV
-- Tratamiento Farmacológico
-
-### Generación de Documentos
-
-```bash
-# Generar informes Word con plantillas
-hd informe --templates "informe médico,certificado"
-
-# Convertir DOCX a PDF
-hd pdf
-
-# Convertir desde directorio específico
-hd pdf -d path/to/docs
-
-# Con subdirectorios
-hd pdf --recursive
-
-# Sobrescribir PDFs existentes
-hd pdf --overwrite
-```
-
-### Utilidades
-
-```bash
-# Configurar API keys
-hd config
-
-# Verificar si hay actualizaciones disponibles
-hd update --check
-
-# Actualizar desde GitHub (fast-forward only)
-hd update
-
-# Actualizar con cambios locales (stash automático)
-hd update --stash
-
-# Forzar reinstalación de dependencias Python (requirements + editable)
-hd update --with-deps
-
-# Actualizar e instalar navegador de Playwright
-hd update --with-browser
-
-# Fallback sin git: actualizar desde ZIP de GitHub
-hd update --fallback-no-git
-
-# Fallback sin git con URL ZIP personalizada
-hd update --fallback-no-git --zip-url "https://github.com/ORG/REPO/archive/refs/heads/main.zip"
-
-# Descargar documentos
-hd documentos --select
-
-# Generar plantilla de turno
-hd note_template 1
-```
-
-## 📁 Estructura del Proyecto
-
-```text
-hd/
-├── hd.py                    # Punto de entrada único
-├── pyproject.toml           # Configuración de empaquetado
-├── README.md
-├── CLAUDE.md                # Guía para Claude Code
-│
-├── core/                    # Módulos compartidos
-│   ├── config.py            # Configuración centralizada
-│   ├── browser.py           # Factory de Playwright
-│   ├── logging_helper.py    # Sistema de logging
-│   └── data.py              # Gestor de JSONs
-│
-├── utils/                   # Utilidades de negocio
-│   ├── rut.py               # Validación RUT chileno
-│   ├── patients.py          # Filtros y selección
-│   ├── forms.py             # Transformación para mail merge
-│   └── docx_to_pdf.py       # Conversión DOCX→PDF
-│
-├── pages/                   # Page Object Model (Playwright)
-│   ├── base_page.py
-│   ├── patients_page.py     # Lista de pacientes
-│   ├── sala_page.py         # Distribución de sala
-│   ├── session_page.py      # Sesiones individuales
-│   ├── ficha_page.py        # Ficha de paciente
-│   └── dashboard_page.py
-│
-└── assets/
-    └── templates/           # Plantillas Word
-```
-
-## 🗂️ Estructura de Datos
-
-Los datos se almacenan en `../data/`:
-
-```text
-data/
-├── patients.json              # Lista completa
-├── selected_patients.json     # Pacientes seleccionados
-├── sala/
-│   └── sala_YYYYMMDD_HHMMSS.json
-├── sessions/
-│   └── {RUT}_session.json
-└── {RUT}/                     # Datos por paciente
-    ├── ficha/
-    │   ├── informacion_general.json
-    │   ├── acceso_vascular.json
-    │   ├── sesiones.json
-    │   └── examenes.json
-    └── documentos/
-```
-
-## 🔧 Arquitectura
-
-### Módulos Core
-
-#### config.py
-
-- Configuración centralizada (paths, URLs, API keys)
-- Singleton pattern con `get_config()`
-
-#### data.py
-
-- Gestor de JSONs con métodos genéricos y específicos
-- `load_patients()`, `save_patients()`, `load_selected_patients()`, etc.
-
-#### logging_helper.py
-
-- Sistema unificado con file + console handlers
-- `get_logger(name, verbose)` para logging contextual
-
-#### browser.py
-
-- Factory de Playwright con gestión de sesión
-- `create_authenticated_page()` usa `state.json`
-
-### Módulos Utils
-
-#### rut.py
-
-- Validación de RUT chileno (algoritmo módulo 11)
-- `clean_rut()`, `validate_rut()`, `format_rut()`
-
-#### patients.py
-
-- Filtrado por secuencia, turno, lado, estado
-- Mapeo de monitores (1-21) a lados (A/B/C/R)
-- `PatientFilter` y `PatientSelector`
-
-#### forms.py
-
-- Transformación de datos para mail merge
-- Aplanado de estructuras JSON anidadas
-- Compatible con `docx-mailmerge`
-
-#### docx_to_pdf.py
-
-- Conversión usando Microsoft Word (Windows)
-- Batch processing con preservación de estructura
-
-### Page Objects
-
-Implementación de Page Object Model para Playwright:
-
-- **base_page.py**: Clase base con métodos comunes
-- **patients_page.py**: Scraping de lista de pacientes
-- **sala_page.py**: Scraping de distribución de sala
-- **session_page.py**: Scraping de sesiones individuales
-- **ficha_page.py**: Scraping de 7 secciones de ficha
-- **dashboard_page.py**: Interacciones con dashboard
-
-## 💡 Flujo de Trabajo Típico
-
-```bash
-# 1. Iniciar sesión
-hd login
-
-# 2. Scrape datos básicos
-hd pacientes
-
-# 3. Scrape distribución de sala para turno específico
+```powershell
 hd sala --turno 1
+```
 
-# 4. Scrape sesiones
-hd sesiones --verbose
+4. Escribir notas medicas (ejemplo):
 
-# 5. Escribir notas médicas
-hd notas --preset completa --secuencia lmv --turno 1
+```powershell
+hd notas "Paciente estable durante sesion" --secuencia lmv --turno 1
+```
 
-# 6. Generar informes
-hd informe --templates "informe médico"
+## 4. Comandos mas usados
 
-# 7. Convertir a PDF
+```powershell
+hd login
+hd logout
+hd pacientes
+hd sala --turno 1
+hd sesiones
+hd seleccionar
+hd fichas --select
+hd informe --templates "informe medico,certificado"
 hd pdf
+hd config
+hd update
+hd iniciar
+hd iniciar --censo
+hd cargar_examenes --file laboratorios.csv --mes enero
+hd cargar_examenes --file laboratorios.xlsx --mes enero
 ```
 
-**Nota**: El comando `hd sala` ahora soporta filtrado por turno con `--turno`. Los archivos generados (sin importar el filtro) tienen el mismo nombre `sala_YYYYMMDD_HHMMSS.json` conteniendo solo los pacientes del turno especificado.
+## 5. Flujo recomendado: `hd iniciar`
 
-## 🐛 Debugging
+El flujo `hd iniciar` esta implementado en este repo y automatiza el inicio operativo del turno.
 
-```bash
-# Ver último log
-ls -lt ../logs/ | head -1
+Que hace en modo normal:
 
-# Ejecutar con logging detallado
-hd sesiones --verbose
+1. `hd login` (headless).
+2. `hd sala` (censo de sala del momento).
+3. Detecta turno automaticamente segun hora:
+   - Turno 1: antes de 11:00
+   - Turno 2: 11:00 a 15:59
+   - Turno 3: desde 16:00
+4. `hd sesiones --turno <detectado>`.
+5. Deja refresh automatico de sesiones cada 2 horas (hasta detener con `Ctrl+C`).
 
-# Ver navegador durante ejecución
-hd notas "Texto" --tags "#paciente" --gui
+Ventajas operativas:
 
-# Verificar sesión guardada
-cat ../state.json
+- Reduce pasos manuales al iniciar jornada.
+- Alinea el turno activo sin tener que elegirlo manualmente.
+- Mantiene sesiones actualizadas en segundo plano.
+- Disminuye riesgo de trabajar con datos desactualizados.
+
+Modo censo:
+
+- `hd iniciar --censo` ejecuta flujo de actualizacion de base de pacientes.
+- Incluye `hd login` + `hd pacientes` y opcion interactiva de `hd fichas`.
+- Util cuando hubo altas/bajas/cambios relevantes de censo.
+
+## 6. Carga mensual de laboratorios (`hd cargar_examenes`)
+
+Este flujo si existe en el repo y permite cargar examenes desde archivo fuente a VidaDial.
+
+Formato soportado:
+
+- `.csv`, `.xlsx` y `.xls`
+- Ejemplos de nombre validos: `laboratorios.csv`, `laboratorios.xlsx`
+- El mes puede:
+  - Detectarse desde el nombre del archivo (`enero`, `feb`, etc.)
+  - Definirse manualmente con `--mes`
+
+Ejemplos:
+
+```powershell
+hd cargar_examenes --file laboratorios.csv --mes enero
+hd cargar_examenes --file laboratorios.xlsx --mes enero
+hd cargar_examenes --file program-exam-febrero.xlsx
 ```
 
-**Archivos de log incluyen:**
+Requisitos previos para que funcione:
 
-- Timestamps de operaciones
-- Stack traces completos
-- Estado de cada paciente procesado
+1. Sesion vigente (`hd login`).
+2. `patients.json` actualizado (`hd pacientes`).
+3. El archivo fuente debe tener columna `RUT` y columnas de examenes esperadas.
 
-## 📦 Dependencias
+Estructura esperada del documento fuente (encabezados, no incluir las comillas):
 
-```toml
-[project]
-dependencies = [
-    "playwright>=1.40.0",      # Automatización web
-    "python-dotenv>=1.0.0",    # Variables de entorno
-    "pandas>=2.0.0",           # Procesamiento de datos
-    "docx-mailmerge>=0.5.0",   # Mail merge en Word
-    "python-docx>=0.8.11",     # Manipulación de documentos
-    "requests>=2.28.0",        # HTTP requests
-]
-```
+`RUT`, `FILTRO`, `PSE`, `QT`, `QB`, `AV`, `BUN_PRE`, `BUN_POST`, `HB`, `AST/GOT`, `ALT/GPT`, `FA`, `CREATININA`, `CALCIO`, `FÓSFORO`, `CA x P`, `BICARBONATO`, `K`, `ALBÚMINA`, `FERRITINA`, `%SAT`, `PTHI`, `EQUI. KT/V`, `PRU`, `EPO`, `VENOFER`, `ROCALTROL`, `CINACALCET`, `PHOSLO`, `CALCIO1`
 
-## 🤝 Contribuir
+Notas tecnicas importantes para el archivo:
 
-Para agregar nuevos comandos:
+- `RUT` es obligatorio para cruzar con pacientes de VidaDial.
+- `QT` acepta formato `hh:mm:ss` y se convierte automaticamente a `hh:mm`.
+- En CSV se recomienda separador coma (`,`) y encabezados en la primera fila.
 
-1. Crear función `cmd_<nombre>(args)` en `hd.py`
-2. Agregar subparser en `setup_argparse()`
-3. Registrar en diccionario `COMMAND_HANDLERS`
-4. Actualizar documentación
+## 7. Problemas frecuentes
 
-**Ejemplo:**
-
-```python
-def cmd_nuevo(args) -> int:
-    """Comando: hd nuevo - Descripción"""
-    config = get_config()
-    logger = get_logger(__name__)
-
-    # Implementación
-    logger.info("Ejecutando nuevo comando")
-    return 0
-
-# En setup_argparse()
-nuevo_parser = subparsers.add_parser('nuevo', help='Nuevo comando')
-nuevo_parser.add_argument('--opcion', help='Opción del comando')
-
-# En COMMAND_HANDLERS
-COMMAND_HANDLERS = {
-    'nuevo': cmd_nuevo,
-    # ...
-}
-```
-
-## 📝 Licencia
-
-MIT License
-
-## 🆘 Soporte
-
-**Problemas comunes:**
-
-1. **"No se encontró state.json"**
-   - Ejecutar `hd login` primero
-
-2. **"Error de autenticación"**
-   - Verificar credenciales
-   - Re-ejecutar `hd login`
-
-3. **"No se encontraron pacientes"**
-   - Ejecutar `hd pacientes` para sincronizar
-
-4. **Logs para debugging:**
-
-   ```bash
-   ls -lt ../logs/ | head -5
-   tail -f ../logs/hd_YYYYMMDD_HHMMSS.log
+1. `hd: command not found`  
+   Cierre y abra PowerShell nuevamente. Si persiste, reinstale:
+   ```powershell
+   pip install -e .
    ```
 
-5. **Conversion DOCX→PDF falla (Windows):**
-   - Verificar que Microsoft Word esté instalado
-   - Cerrar todas las instancias de Word
-   - Ejecutar como administrador si es necesario
+2. `No se encontro state.json`  
+   Ejecute `hd login` primero.
+
+3. Falla conversion DOCX a PDF  
+   Verifique que Microsoft Word este instalado y cerrado antes de ejecutar `hd pdf`.
+
+4. `hd cargar_examenes` no encuentra mes  
+   Use `--mes` de forma explicita, por ejemplo:
+   ```powershell
+   hd cargar_examenes --file laboratorios.xlsx --mes enero
+   ```
+
+5. `hd cargar_examenes` no cruza pacientes  
+   Verifique que `RUT` del archivo coincida con los pacientes vigentes y ejecute antes `hd pacientes`.
+
+## 8. Datos y logs
+
+- Datos operativos: carpeta `../data/`
+- Logs de ejecucion: carpeta `../logs/`
+
+Para revisar ejecuciones recientes:
+
+```powershell
+hd sesiones --verbose
+```
+
+## 9. Soporte
+
+Si aparece un error, comparta:
+
+1. El comando ejecutado.
+2. Mensaje completo del error.
+3. Fecha y hora del intento.
