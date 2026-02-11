@@ -186,6 +186,12 @@ hd update --with-deps
 # Actualizar e instalar navegador de Playwright
 hd update --with-browser
 
+# Fallback sin git: actualizar desde ZIP de GitHub
+hd update --fallback-no-git
+
+# Fallback sin git con URL ZIP personalizada
+hd update --fallback-no-git --zip-url "https://github.com/ORG/REPO/archive/refs/heads/main.zip"
+
 # Descargar documentos
 hd documentos --select
 

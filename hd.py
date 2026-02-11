@@ -13,6 +13,10 @@ import json
 import getpass
 import time
 import subprocess
+import shutil
+import zipfile
+import urllib.request
+import urllib.error
 from pathlib import Path
 from datetime import datetime
 from typing import Optional, List, Dict, Set
@@ -1911,6 +1915,136 @@ def _run_git(
     return _run_command(["git", *git_args], cwd=repo_dir, logger=logger, check=check)
 
 
+def _get_repo_update_status(
+    repo_dir: Path,
+    logger,
+    remote: str = "origin",
+    branch: Optional[str] = None,
+    fetch: bool = True
+) -> Dict[str, object]:
+    """
+    Obtiene el estado de sincronización local/remoto del repositorio.
+
+    Retorna un diccionario con:
+    - ok: bool
+    - error: str (si ok=False)
+    - branch, target_ref, head_short, behind, ahead (si ok=True)
+    """
+    try:
+        git_check = _run_git(repo_dir, ["rev-parse", "--is-inside-work-tree"], logger)
+    except FileNotFoundError:
+        return {"ok": False, "error": "git no está instalado o no está en PATH"}
+
+    if git_check.returncode != 0 or git_check.stdout.strip() != "true":
+        return {"ok": False, "error": "el directorio no es un repositorio git válido"}
+
+    resolved_branch = branch
+    if not resolved_branch:
+        branch_result = _run_git(repo_dir, ["rev-parse", "--abbrev-ref", "HEAD"], logger)
+        if branch_result.returncode != 0:
+            stderr = (branch_result.stderr or "").strip()
+            detail = f": {stderr}" if stderr else ""
+            return {"ok": False, "error": f"no se pudo detectar la rama actual{detail}"}
+
+        resolved_branch = branch_result.stdout.strip()
+        if resolved_branch == "HEAD":
+            return {
+                "ok": False,
+                "error": "repositorio en detached HEAD (usa una rama para verificar updates)"
+            }
+
+    if fetch:
+        fetch_result = _run_git(repo_dir, ["fetch", "--prune", remote], logger)
+        if fetch_result.returncode != 0:
+            stderr = (fetch_result.stderr or "").strip()
+            detail = f": {stderr}" if stderr else ""
+            return {"ok": False, "error": f"falló git fetch{detail}"}
+
+    target_ref = f"{remote}/{resolved_branch}"
+    show_ref = _run_git(
+        repo_dir,
+        ["show-ref", "--verify", f"refs/remotes/{target_ref}"],
+        logger
+    )
+    if show_ref.returncode != 0:
+        return {
+            "ok": False,
+            "error": f"no existe la referencia remota '{target_ref}'"
+        }
+
+    status_sync = _run_git(
+        repo_dir,
+        ["rev-list", "--left-right", "--count", f"{target_ref}...HEAD"],
+        logger
+    )
+    if status_sync.returncode != 0:
+        stderr = (status_sync.stderr or "").strip()
+        detail = f": {stderr}" if stderr else ""
+        return {"ok": False, "error": f"no se pudo calcular estado local/remoto{detail}"}
+
+    sync_output = status_sync.stdout.strip().split()
+    if len(sync_output) != 2:
+        return {"ok": False, "error": "salida inesperada de git rev-list"}
+
+    try:
+        behind = int(sync_output[0])
+        ahead = int(sync_output[1])
+    except ValueError:
+        return {"ok": False, "error": "no se pudo interpretar estado de commits"}
+
+    head_short_result = _run_git(repo_dir, ["rev-parse", "--short", "HEAD"], logger)
+    if head_short_result.returncode != 0:
+        stderr = (head_short_result.stderr or "").strip()
+        detail = f": {stderr}" if stderr else ""
+        return {"ok": False, "error": f"no se pudo leer HEAD local{detail}"}
+
+    return {
+        "ok": True,
+        "branch": resolved_branch,
+        "target_ref": target_ref,
+        "head_short": head_short_result.stdout.strip(),
+        "behind": behind,
+        "ahead": ahead
+    }
+
+
+def _print_iniciar_version_check(config, logger) -> None:
+    """Imprime verificación de versión al inicio de `hd iniciar`."""
+    print("[Version] Verificando actualizaciones de hd...")
+    status = _get_repo_update_status(config.hd_dir, logger, remote="origin", fetch=True)
+
+    if not status.get("ok"):
+        print(f"[!] No se pudo verificar versión automáticamente: {status.get('error')}")
+        print("    Puedes revisar manualmente con: hd update --check")
+        return
+
+    branch = status["branch"]
+    head_short = status["head_short"]
+    target_ref = status["target_ref"]
+    behind = status["behind"]
+    ahead = status["ahead"]
+
+    print(f"    Rama: {branch} | HEAD: {head_short} | Ref: {target_ref}")
+
+    if behind == 0 and ahead == 0:
+        print("[OK] hd está actualizado.")
+        return
+
+    if behind > 0 and ahead == 0:
+        print(f"[!] hd no está actualizado: faltan {behind} commit(s) remotos.")
+        print("    Sugerencia: ejecuta 'hd update' antes de iniciar.")
+        print("    Opciones útiles: hd update --check | hd update --stash | hd update --with-deps | hd update --with-browser")
+        return
+
+    if behind == 0 and ahead > 0:
+        print(f"[!] Tu rama local está adelantada ({ahead} commit(s)).")
+        print("    Sugerencia: revisa estado con 'hd update --check'.")
+        return
+
+    print("[!] Rama divergente detectada (commits locales y remotos distintos).")
+    print("    Sugerencia: usa 'hd update --check' y resuelve rebase/merge manual.")
+
+
 def _install_playwright_browser(repo_dir: Path, logger) -> bool:
     """Instala/actualiza Chromium de Playwright."""
     print("[*] Instalando navegador Playwright (chromium)...")
@@ -1967,6 +2101,148 @@ def _install_python_dependencies(repo_dir: Path, logger) -> bool:
     return True
 
 
+DEFAULT_UPDATE_ZIP_URL = "https://github.com/fabiocotesmd/hd/archive/refs/heads/main.zip"
+
+
+def _run_smoke_tests(repo_dir: Path, logger) -> bool:
+    """Ejecuta smoke tests mínimos del proyecto."""
+    test_files = ["test/test_config.py", "test/test_hd_utils.py"]
+    existing_test_files = [f for f in test_files if (repo_dir / f).exists()]
+    if not existing_test_files:
+        print("[*] No se encontraron tests de humo, omitiendo validación")
+        return True
+
+    print("[*] Ejecutando smoke tests...")
+    test_cmd = [sys.executable, "-m", "pytest", "-q", *existing_test_files]
+    test_result = _run_command(test_cmd, cwd=repo_dir, logger=logger)
+    if test_result.returncode != 0:
+        print("[X] Smoke tests fallaron")
+        stderr = (test_result.stderr or "").strip()
+        stdout = (test_result.stdout or "").strip()
+        if stdout:
+            print(stdout)
+        if stderr:
+            print(stderr)
+        return False
+
+    print("[OK] Smoke tests pasaron")
+    return True
+
+
+def _apply_post_update_actions(args, repo_dir: Path, logger) -> bool:
+    """Acciones comunes post-update (deps/browser/tests)."""
+    if args.with_deps:
+        if not _install_python_dependencies(repo_dir, logger):
+            return False
+
+    if args.with_browser:
+        if not _install_playwright_browser(repo_dir, logger):
+            return False
+
+    if args.skip_tests:
+        print("[*] Smoke tests omitidos (--skip-tests)")
+        return True
+
+    return _run_smoke_tests(repo_dir, logger)
+
+
+def _sync_tree_from_source(source_dir: Path, target_dir: Path) -> None:
+    """
+    Sincroniza archivos del source al target por overlay.
+    No elimina archivos que ya existan en target y no estén en source.
+    """
+    for item in source_dir.iterdir():
+        if item.name == ".git":
+            continue
+
+        destination = target_dir / item.name
+        if item.is_dir():
+            destination.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(item, destination, dirs_exist_ok=True)
+        else:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(item, destination)
+
+
+def _update_without_git(args, repo_dir: Path, logger) -> int:
+    """Fallback de update usando ZIP (sin requerir git instalado)."""
+    zip_url = args.zip_url or DEFAULT_UPDATE_ZIP_URL
+
+    print("[!] Ejecutando update sin git (modo fallback por ZIP)")
+    print(f"    Fuente: {zip_url}")
+
+    if args.check:
+        print("[!] '--check' no está disponible en modo sin git.")
+        print("    Sugerencia: instala git para ver estado behind/ahead.")
+        return 0
+
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_dir = repo_dir.parent / f"{repo_dir.name}.backup-{timestamp}"
+    stage_dir = repo_dir.parent / f".hd-update-stage-{timestamp}"
+    zip_path = stage_dir / "update.zip"
+
+    if not repo_dir.exists():
+        print("[X] Error: no se encontró el directorio del proyecto para actualizar")
+        return 1
+
+    try:
+        print("[1/4] Descargando ZIP de actualización...")
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        with urllib.request.urlopen(zip_url, timeout=60) as response:
+            if getattr(response, "status", 200) >= 400:
+                print(f"[X] Error descargando ZIP (HTTP {response.status})")
+                return 1
+            with open(zip_path, "wb") as f:
+                f.write(response.read())
+
+        print("[2/4] Extrayendo paquete...")
+        with zipfile.ZipFile(zip_path, "r") as zip_ref:
+            zip_ref.extractall(stage_dir)
+
+        candidates = [
+            p for p in stage_dir.iterdir()
+            if p.is_dir() and not p.name.startswith(".hd-update-stage-")
+        ]
+        source_root = None
+        for candidate in candidates:
+            if (candidate / "hd.py").exists() and (candidate / "pyproject.toml").exists():
+                source_root = candidate
+                break
+
+        if source_root is None:
+            print("[X] Error: no se encontró estructura válida del proyecto en el ZIP")
+            return 1
+
+        print(f"[3/4] Creando respaldo local en: {backup_dir}")
+        shutil.copytree(repo_dir, backup_dir)
+
+        print("[4/4] Aplicando actualización (overlay de archivos)...")
+        _sync_tree_from_source(source_root, repo_dir)
+        print("[OK] Archivos actualizados desde ZIP")
+
+        if not _apply_post_update_actions(args, repo_dir, logger):
+            print("[!] El update se aplicó, pero fallaron acciones post-update")
+            return 1
+
+        print("[OK] Update sin git completado")
+        print(f"[*] Respaldo disponible en: {backup_dir}")
+        return 0
+
+    except urllib.error.URLError as e:
+        print(f"[X] Error de red descargando ZIP: {e}")
+        return 1
+    except zipfile.BadZipFile:
+        print("[X] Error: el archivo descargado no es un ZIP válido")
+        return 1
+    except Exception as e:
+        logger.exception("Error en update fallback sin git")
+        print(f"[X] Error aplicando update sin git: {e}")
+        return 1
+    finally:
+        if stage_dir.exists():
+            shutil.rmtree(stage_dir, ignore_errors=True)
+
+
 def cmd_update(args) -> int:
     """Comando: hd update - Actualiza el repositorio local desde GitHub."""
     config = get_config()
@@ -1982,11 +2258,17 @@ def cmd_update(args) -> int:
     try:
         git_check = _run_git(repo_dir, ["rev-parse", "--is-inside-work-tree"], logger)
     except FileNotFoundError:
+        if args.fallback_no_git:
+            return _update_without_git(args, repo_dir, logger)
         print("[X] Error: git no está instalado o no está en PATH")
+        print("    Sugerencia: usa 'hd update --fallback-no-git' para actualizar por ZIP.")
         return 1
 
     if git_check.returncode != 0 or git_check.stdout.strip() != "true":
+        if args.fallback_no_git:
+            return _update_without_git(args, repo_dir, logger)
         print("[X] Error: el directorio actual no es un repositorio git válido")
+        print("    Sugerencia: usa 'hd update --fallback-no-git' para actualizar por ZIP.")
         return 1
 
     remote = args.remote
@@ -2067,12 +2349,8 @@ def cmd_update(args) -> int:
 
     # Casos no actualizables automáticamente con ff-only
     if behind == 0 and ahead == 0:
-        if args.with_deps:
-            if not _install_python_dependencies(repo_dir, logger):
-                return 1
-        if args.with_browser:
-            if not _install_playwright_browser(repo_dir, logger):
-                return 1
+        if not _apply_post_update_actions(args, repo_dir, logger):
+            return 1
         print("\n[OK] Ya estás en la versión más reciente.")
         return 0
 
@@ -2134,12 +2412,8 @@ def cmd_update(args) -> int:
         new_short = new_commit[:8]
 
         if new_commit == old_commit:
-            if args.with_deps:
-                if not _install_python_dependencies(repo_dir, logger):
-                    return 1
-            if args.with_browser:
-                if not _install_playwright_browser(repo_dir, logger):
-                    return 1
+            if not _apply_post_update_actions(args, repo_dir, logger):
+                return 1
             print("\n[OK] No hubo cambios nuevos para aplicar.")
             update_success = True
             return 0
@@ -2174,27 +2448,9 @@ def cmd_update(args) -> int:
             update_success = True
             return 0
 
-        test_files = ["test/test_config.py", "test/test_hd_utils.py"]
-        existing_test_files = [f for f in test_files if (repo_dir / f).exists()]
-        if not existing_test_files:
-            print("[*] No se encontraron tests de humo, omitiendo validación")
-            update_success = True
-            return 0
-
-        print("[*] Ejecutando smoke tests...")
-        test_cmd = [sys.executable, "-m", "pytest", "-q", *existing_test_files]
-        test_result = _run_command(test_cmd, cwd=repo_dir, logger=logger)
-        if test_result.returncode != 0:
-            print("[X] Smoke tests fallaron")
-            stderr = (test_result.stderr or "").strip()
-            stdout = (test_result.stdout or "").strip()
-            if stdout:
-                print(stdout)
-            if stderr:
-                print(stderr)
+        if not _run_smoke_tests(repo_dir, logger):
             return 1
 
-        print("[OK] Smoke tests pasaron")
         update_success = True
         return 0
 
@@ -2430,6 +2686,12 @@ def cmd_iniciar(args) -> int:
     """Comando: hd iniciar - Flujo de inicio completo del turno"""
     config = get_config()
     logger = get_logger(__name__)
+
+    print("=" * 60)
+    print("VERIFICACION DE VERSION".center(60))
+    print("=" * 60)
+    _print_iniciar_version_check(config, logger)
+    print()
 
     # Verificar si patients.json existe
     dm = DataManager()
@@ -2730,6 +2992,10 @@ def setup_argparse() -> argparse.ArgumentParser:
                           help='Instalar/actualizar navegador Playwright (chromium)')
     p_update.add_argument('--no-fetch', action='store_true', default=False,
                           help='Omitir git fetch (usa refs locales)')
+    p_update.add_argument('--fallback-no-git', action='store_true', default=False,
+                          help='Usar fallback por ZIP si git no está disponible o el repo no es git')
+    p_update.add_argument('--zip-url', type=str, default=DEFAULT_UPDATE_ZIP_URL,
+                          help='URL del ZIP de actualización para fallback sin git')
 
     # Seleccionar
     p_select = subparsers.add_parser('seleccionar',
