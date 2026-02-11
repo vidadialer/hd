@@ -17,6 +17,7 @@ Herramienta de automatización médica para centros de hemodiálisis. Automatiza
 ### 1. Instalar el paquete
 
 ```bash
+pip install -r requirements.txt
 pip install -e .
 ```
 
@@ -169,6 +170,21 @@ hd pdf --overwrite
 ```bash
 # Configurar API keys
 hd config
+
+# Verificar si hay actualizaciones disponibles
+hd update --check
+
+# Actualizar desde GitHub (fast-forward only)
+hd update
+
+# Actualizar con cambios locales (stash automático)
+hd update --stash
+
+# Forzar reinstalación de dependencias Python (requirements + editable)
+hd update --with-deps
+
+# Actualizar e instalar navegador de Playwright
+hd update --with-browser
 
 # Descargar documentos
 hd documentos --select

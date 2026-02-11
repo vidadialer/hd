@@ -12,6 +12,7 @@ import os
 import json
 import getpass
 import time
+import subprocess
 from pathlib import Path
 from datetime import datetime
 from typing import Optional, List, Dict, Set
@@ -1880,6 +1881,337 @@ def cmd_cargar_examenes(args) -> int:
     return 0
 
 
+def _run_command(
+    cmd: List[str],
+    cwd: Path,
+    logger,
+    check: bool = False
+) -> subprocess.CompletedProcess:
+    """Ejecuta un comando de shell y devuelve el resultado."""
+    logger.debug(f"Ejecutando comando: {' '.join(cmd)} (cwd={cwd})")
+    result = subprocess.run(
+        cmd,
+        cwd=str(cwd),
+        capture_output=True,
+        text=True
+    )
+    if check and result.returncode != 0:
+        stderr = (result.stderr or "").strip()
+        raise RuntimeError(stderr or f"Comando falló: {' '.join(cmd)}")
+    return result
+
+
+def _run_git(
+    repo_dir: Path,
+    git_args: List[str],
+    logger,
+    check: bool = False
+) -> subprocess.CompletedProcess:
+    """Ejecuta git en el directorio del repositorio."""
+    return _run_command(["git", *git_args], cwd=repo_dir, logger=logger, check=check)
+
+
+def _install_playwright_browser(repo_dir: Path, logger) -> bool:
+    """Instala/actualiza Chromium de Playwright."""
+    print("[*] Instalando navegador Playwright (chromium)...")
+    browser_result = _run_command(
+        [sys.executable, "-m", "playwright", "install", "chromium"],
+        cwd=repo_dir,
+        logger=logger
+    )
+    if browser_result.returncode != 0:
+        print("[X] Error instalando navegador Playwright")
+        stderr = (browser_result.stderr or "").strip()
+        if stderr:
+            print(f"    {stderr}")
+        return False
+    print("[OK] Navegador Playwright listo")
+    return True
+
+
+def _install_python_dependencies(repo_dir: Path, logger) -> bool:
+    """Instala dependencias Python del proyecto."""
+    requirements_file = repo_dir / "requirements.txt"
+
+    if requirements_file.exists():
+        print("[*] Instalando dependencias desde requirements.txt...")
+        req_result = _run_command(
+            [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"],
+            cwd=repo_dir,
+            logger=logger
+        )
+        if req_result.returncode != 0:
+            print("[X] Error instalando dependencias desde requirements.txt")
+            stderr = (req_result.stderr or "").strip()
+            if stderr:
+                print(f"    {stderr}")
+            return False
+        print("[OK] requirements.txt instalado")
+    else:
+        print("[*] requirements.txt no encontrado, usando instalación editable")
+
+    print("[*] Reinstalando paquete editable (pip install -e .)...")
+    pip_result = _run_command(
+        [sys.executable, "-m", "pip", "install", "-e", "."],
+        cwd=repo_dir,
+        logger=logger
+    )
+    if pip_result.returncode != 0:
+        print("[X] Error reinstalando paquete editable")
+        stderr = (pip_result.stderr or "").strip()
+        if stderr:
+            print(f"    {stderr}")
+        return False
+
+    print("[OK] Dependencias Python sincronizadas")
+    return True
+
+
+def cmd_update(args) -> int:
+    """Comando: hd update - Actualiza el repositorio local desde GitHub."""
+    config = get_config()
+    logger = get_logger(__name__)
+    repo_dir = config.hd_dir
+
+    print("=" * 60)
+    print("ACTUALIZACIÓN DE HD".center(60))
+    print("=" * 60)
+    print(f"Repositorio: {repo_dir}")
+
+    # Verificar que git esté disponible y que el directorio sea repo git
+    try:
+        git_check = _run_git(repo_dir, ["rev-parse", "--is-inside-work-tree"], logger)
+    except FileNotFoundError:
+        print("[X] Error: git no está instalado o no está en PATH")
+        return 1
+
+    if git_check.returncode != 0 or git_check.stdout.strip() != "true":
+        print("[X] Error: el directorio actual no es un repositorio git válido")
+        return 1
+
+    remote = args.remote
+
+    branch = args.branch
+    if not branch:
+        branch_result = _run_git(repo_dir, ["rev-parse", "--abbrev-ref", "HEAD"], logger)
+        if branch_result.returncode != 0:
+            print("[X] Error: no se pudo detectar la rama actual")
+            print(f"    {branch_result.stderr.strip()}")
+            return 1
+
+        branch = branch_result.stdout.strip()
+        if branch == "HEAD":
+            print("[X] Error: repositorio en detached HEAD")
+            print("    Especifica una rama con --branch")
+            return 1
+
+    target_ref = f"{remote}/{branch}"
+
+    # Refrescar referencias remotas (a menos que se omita explícitamente)
+    if not args.no_fetch:
+        print(f"[1/4] Fetch desde remoto '{remote}'...")
+        fetch_result = _run_git(repo_dir, ["fetch", "--prune", remote], logger)
+        if fetch_result.returncode != 0:
+            print("[X] Error ejecutando git fetch")
+            print(f"    {fetch_result.stderr.strip()}")
+            return 1
+    else:
+        print("[1/4] Fetch omitido (--no-fetch)")
+
+    # Validar que exista el branch remoto objetivo
+    show_ref = _run_git(
+        repo_dir,
+        ["show-ref", "--verify", f"refs/remotes/{target_ref}"],
+        logger
+    )
+    if show_ref.returncode != 0:
+        print(f"[X] Error: no existe la referencia remota '{target_ref}'")
+        print(f"    Verifica --remote y --branch")
+        return 1
+
+    # Estado de sincronización local/remoto
+    status_sync = _run_git(
+        repo_dir,
+        ["rev-list", "--left-right", "--count", f"{target_ref}...HEAD"],
+        logger
+    )
+    if status_sync.returncode != 0:
+        print("[X] Error: no se pudo calcular diferencias local/remoto")
+        print(f"    {status_sync.stderr.strip()}")
+        return 1
+
+    sync_output = status_sync.stdout.strip().split()
+    if len(sync_output) != 2:
+        print("[X] Error: salida inesperada de git rev-list")
+        return 1
+
+    behind = int(sync_output[0])  # Commits remotos no presentes localmente
+    ahead = int(sync_output[1])   # Commits locales no presentes remotamente
+
+    head_short = _run_git(repo_dir, ["rev-parse", "--short", "HEAD"], logger).stdout.strip()
+
+    print(f"[2/4] Rama local: {branch}")
+    print(f"      HEAD local: {head_short}")
+    print(f"      Estado vs {target_ref}: behind={behind}, ahead={ahead}")
+
+    if args.check:
+        if behind == 0 and ahead == 0:
+            print("\n[OK] Repositorio actualizado. No hay cambios pendientes.")
+        elif behind > 0 and ahead == 0:
+            print(f"\n[!] Hay {behind} commit(s) remoto(s) para actualizar.")
+        elif behind == 0 and ahead > 0:
+            print(f"\n[!] Tu rama está {ahead} commit(s) por delante del remoto.")
+        else:
+            print("\n[!] Rama divergente (commits locales y remotos distintos).")
+        return 0
+
+    # Casos no actualizables automáticamente con ff-only
+    if behind == 0 and ahead == 0:
+        if args.with_deps:
+            if not _install_python_dependencies(repo_dir, logger):
+                return 1
+        if args.with_browser:
+            if not _install_playwright_browser(repo_dir, logger):
+                return 1
+        print("\n[OK] Ya estás en la versión más reciente.")
+        return 0
+
+    if behind == 0 and ahead > 0:
+        print("\n[!] No se aplicó update: tu rama local está adelantada al remoto.")
+        print("    Sube tus commits o sincroniza manualmente.")
+        return 1
+
+    if behind > 0 and ahead > 0:
+        print("\n[X] No se aplicó update: rama divergente.")
+        print("    Resuelve con rebase/merge manual antes de usar 'hd update'.")
+        return 1
+
+    # Revisar cambios locales antes de actualizar
+    dirty_check = _run_git(repo_dir, ["status", "--porcelain"], logger)
+    if dirty_check.returncode != 0:
+        print("[X] Error: no se pudo leer estado del repositorio")
+        print(f"    {dirty_check.stderr.strip()}")
+        return 1
+
+    has_local_changes = bool(dirty_check.stdout.strip())
+    needs_stash_pop = False
+    stash_restore_failed = False
+
+    if has_local_changes:
+        if not args.stash:
+            print("\n[X] Hay cambios locales sin commit.")
+            print("    Haz commit/stash manual o reintenta con --stash")
+            return 1
+
+        print("[3/4] Guardando cambios locales con git stash...")
+        stash_msg = f"hd-update-auto-stash-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        stash_result = _run_git(
+            repo_dir,
+            ["stash", "push", "-u", "-m", stash_msg],
+            logger
+        )
+        if stash_result.returncode != 0:
+            print("[X] Error al ejecutar git stash")
+            print(f"    {stash_result.stderr.strip()}")
+            return 1
+        needs_stash_pop = True
+    else:
+        print("[3/4] Working tree limpio")
+
+    old_commit = _run_git(repo_dir, ["rev-parse", "HEAD"], logger, check=True).stdout.strip()
+    old_short = old_commit[:8]
+
+    update_success = False
+    try:
+        print(f"[4/4] Aplicando update desde {target_ref}...")
+        pull_result = _run_git(repo_dir, ["pull", "--ff-only", remote, branch], logger)
+        if pull_result.returncode != 0:
+            print("[X] Error durante git pull --ff-only")
+            print(f"    {pull_result.stderr.strip()}")
+            return 1
+
+        new_commit = _run_git(repo_dir, ["rev-parse", "HEAD"], logger, check=True).stdout.strip()
+        new_short = new_commit[:8]
+
+        if new_commit == old_commit:
+            if args.with_deps:
+                if not _install_python_dependencies(repo_dir, logger):
+                    return 1
+            if args.with_browser:
+                if not _install_playwright_browser(repo_dir, logger):
+                    return 1
+            print("\n[OK] No hubo cambios nuevos para aplicar.")
+            update_success = True
+            return 0
+
+        print(f"[OK] Actualizado: {old_short} -> {new_short}")
+
+        changed_files_result = _run_git(
+            repo_dir,
+            ["diff", "--name-only", f"{old_commit}..{new_commit}"],
+            logger
+        )
+        changed_files = set(
+            line.strip()
+            for line in changed_files_result.stdout.splitlines()
+            if line.strip()
+        )
+
+        deps_changed = ("pyproject.toml" in changed_files) or ("requirements.txt" in changed_files)
+        should_reinstall = args.with_deps or deps_changed
+        if should_reinstall:
+            if not _install_python_dependencies(repo_dir, logger):
+                return 1
+        else:
+            print("[*] Sin cambios de dependencias detectados")
+
+        if args.with_browser:
+            if not _install_playwright_browser(repo_dir, logger):
+                return 1
+
+        if args.skip_tests:
+            print("[*] Smoke tests omitidos (--skip-tests)")
+            update_success = True
+            return 0
+
+        test_files = ["test/test_config.py", "test/test_hd_utils.py"]
+        existing_test_files = [f for f in test_files if (repo_dir / f).exists()]
+        if not existing_test_files:
+            print("[*] No se encontraron tests de humo, omitiendo validación")
+            update_success = True
+            return 0
+
+        print("[*] Ejecutando smoke tests...")
+        test_cmd = [sys.executable, "-m", "pytest", "-q", *existing_test_files]
+        test_result = _run_command(test_cmd, cwd=repo_dir, logger=logger)
+        if test_result.returncode != 0:
+            print("[X] Smoke tests fallaron")
+            stderr = (test_result.stderr or "").strip()
+            stdout = (test_result.stdout or "").strip()
+            if stdout:
+                print(stdout)
+            if stderr:
+                print(stderr)
+            return 1
+
+        print("[OK] Smoke tests pasaron")
+        update_success = True
+        return 0
+
+    finally:
+        if needs_stash_pop:
+            pop_result = _run_git(repo_dir, ["stash", "pop"], logger)
+            if pop_result.returncode != 0:
+                stash_restore_failed = True
+                print("\n[!] No se pudieron restaurar automáticamente los cambios stasheados.")
+                print("    Revisa 'git stash list' y aplica manualmente con 'git stash pop'.")
+            else:
+                print("[OK] Cambios locales restaurados (stash pop)")
+
+        if stash_restore_failed and update_success:
+            print("[!] Update aplicado, pero la restauración de stash requiere intervención manual.")
+
+
 def cmd_config(args) -> int:
     """Comando: hd config - Configurar API keys"""
     config = get_config()
@@ -2377,6 +2709,28 @@ def setup_argparse() -> argparse.ArgumentParser:
     # Config
     subparsers.add_parser('config', help='Configurar API keys')
 
+    # Update
+    p_update = subparsers.add_parser(
+        'update',
+        help='Actualizar repositorio local desde GitHub'
+    )
+    p_update.add_argument('--check', action='store_true',
+                          help='Solo verificar estado local/remoto (sin aplicar cambios)')
+    p_update.add_argument('--remote', type=str, default='origin',
+                          help='Nombre de remoto git (default: origin)')
+    p_update.add_argument('--branch', type=str,
+                          help='Rama a actualizar (default: rama actual)')
+    p_update.add_argument('--stash', action='store_true', default=False,
+                          help='Stash automático de cambios locales antes de actualizar')
+    p_update.add_argument('--skip-tests', action='store_true', default=False,
+                          help='Omitir smoke tests post-update')
+    p_update.add_argument('--with-deps', action='store_true', default=False,
+                          help='Forzar reinstalación de dependencias (requirements + pip install -e .)')
+    p_update.add_argument('--with-browser', action='store_true', default=False,
+                          help='Instalar/actualizar navegador Playwright (chromium)')
+    p_update.add_argument('--no-fetch', action='store_true', default=False,
+                          help='Omitir git fetch (usa refs locales)')
+
     # Seleccionar
     p_select = subparsers.add_parser('seleccionar',
                                      help='Selector de pacientes (CLI)')
@@ -2414,6 +2768,7 @@ COMMAND_HANDLERS = {
     'pdf': cmd_pdf,
     'cargar_examenes': cmd_cargar_examenes,
     'config': cmd_config,
+    'update': cmd_update,
     'seleccionar': cmd_seleccionar,
 }
 
