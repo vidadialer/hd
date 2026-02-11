@@ -284,6 +284,22 @@ class FormsTransformer:
                             return str(item.get('value', '')) if item.get('value') else ""
                         return str(item) if item else ""
 
+                    # Información general de sesión (Na, K, Ca, concentrado, QD, etc.)
+                    # Estos campos solo existen en la sesión individual, no en ficha/sesiones.json
+                    if 'informacion_general' in details:
+                        for k, v in details['informacion_general'].items():
+                            merge_data.setdefault(k, extract_value(v))
+
+                    # Peso y signos vitales de sesión individual
+                    if 'peso_signos_vitales' in details:
+                        peso_sv = details['peso_signos_vitales']
+                        if 'pesos' in peso_sv:
+                            for k, v in peso_sv['pesos'].items():
+                                merge_data.setdefault(k, extract_value(v))
+                        if 'signos_vitales' in peso_sv:
+                            for k, v in peso_sv['signos_vitales'].items():
+                                merge_data.setdefault(k, extract_value(v))
+
                     # Visitas / Notas médicas (solo en sesión individual)
                     merge_data.setdefault('nota_md', details.get('visita_medica', ''))
                     merge_data.setdefault('nota_eu', details.get('visita_enfermeria', ''))

@@ -464,11 +464,23 @@ def cmd_sesiones(args) -> int:
         logger.error(f"Archivo no encontrado: {e}")
         return 1
 
+    # Filtrar por turno si se especificó
+    turno_filter = None
+    if hasattr(args, 'turno') and args.turno:
+        turno_filter = normalize_turno(args.turno)
+        if not turno_filter:
+            print(f"Error: Turno inválido '{args.turno}'")
+            print("Turnos válidos: 1/m/mañana, 2/md/medio, 3/t/tarde")
+            return 1
+        patients = [p for p in patients if p.get("turno") == turno_filter]
+        logger.info(f"Filtrados por turno {turno_filter}: {len(patients)} pacientes")
+        print(f"Filtrado turno {turno_filter}: {len(patients)} pacientes")
+
     if not patients:
         print("No hay pacientes para procesar")
         return 0
 
-    print(f"📋 Procesando {len(patients)} pacientes\n")
+    print(f"Procesando {len(patients)} pacientes\n")
 
     # Directorio de salida
     sessions_dir = config.data_dir / "sessions"
@@ -1394,7 +1406,7 @@ def cmd_notas(args) -> int:
 
 
 def cmd_note_template(args) -> int:
-    """Comando: hd note_template - Generar plantilla de notas por turno"""
+    """Comando: hd plantilla --turno X [--listado] - Generar plantilla de notas por turno"""
     config = get_config()
     logger = get_logger(__name__)
     dm = DataManager()
@@ -1404,35 +1416,41 @@ def cmd_note_template(args) -> int:
     # 1. Determinar turno
     turno = None
 
-    if hasattr(args, 'resto') and args.resto:
-        # Prioridad 1: Buscar formato simple "1", "2", "3"
-        if len(args.resto) > 0 and args.resto[0] in ['1', '2', '3']:
-            turno = args.resto[0]
-        else:
-            # Prioridad 2: Backward compatibility - Buscar t=N en resto
+    # Prioridad 1: --turno flag (nuevo formato preferido)
+    if hasattr(args, 'turno') and args.turno:
+        turno = normalize_turno(args.turno)
+
+    # Prioridad 2: Backward compatibility - argumento posicional
+    if not turno and hasattr(args, 'resto') and args.resto:
+        # Buscar formato simple "1", "2", "3" o nombres de turno
+        if len(args.resto) > 0:
+            turno = normalize_turno(args.resto[0])
+        # Buscar t=N en resto
+        if not turno:
             for arg in args.resto:
                 if '=' in arg:
                     key, value = arg.split('=', 1)
                     key = key.strip().lower()
                     if key in ['t', 'turno']:
-                        turno = value.strip()
+                        turno = normalize_turno(value.strip())
                         break
 
     if not turno:
         print("[X] Debe especificar el turno")
-        print("    Ejemplo: hd note_template 2")
-        print("    Ejemplo: hd note_template t=2")
+        print("    Ejemplo: hd plantilla --turno 1")
+        print("    Ejemplo: hd plantilla --turno mañana")
+        print("    Ejemplo: hd note_template 2  (formato antiguo)")
         return 1
 
-    # Normalizar turno a string
-    turno = str(turno)
-    if turno not in ['1', '2', '3']:
-        print(f"[X] Turno inválido: {turno}")
-        print("    Debe ser 1, 2 o 3")
-        return 1
+    # Determinar si es modo listado
+    listado_mode = hasattr(args, 'listado') and args.listado
 
-    print(f"[OK] Generando plantilla para turno {turno}")
-    logger.info(f"Generating note template for turno {turno}")
+    if listado_mode:
+        print(f"[OK] Generando listado de tags para turno {turno}")
+        logger.info(f"Generating tag listing for turno {turno}")
+    else:
+        print(f"[OK] Generando plantilla para turno {turno}")
+        logger.info(f"Generating note template for turno {turno}")
 
     # 2. Cargar sala del día actual
     date_str = datetime.now().strftime("%Y%m%d")
@@ -1472,6 +1490,45 @@ def cmd_note_template(args) -> int:
 
     print(f"[OK] Pacientes encontrados: {len(filtered_patients)}")
     logger.info(f"Found {len(filtered_patients)} patients for turno {turno}")
+
+    # Crear directorio documents si no existe
+    config.documents_dir.mkdir(parents=True, exist_ok=True)
+
+    # --- Modo listado: solo generar lista de tags ---
+    if listado_mode:
+        markdown_lines = []
+        markdown_lines.append(f"# {datetime.now().strftime('%Y-%m-%d')}-{turno}-listado")
+        markdown_lines.append("")
+
+        for patient in filtered_patients:
+            tag = patient.get("tag", "")
+            if tag:
+                markdown_lines.append(tag)
+
+        output_filename = f"{datetime.now().strftime('%Y-%m-%d')}-{turno}-listado.md"
+        output_path = config.documents_dir / output_filename
+
+        try:
+            with open(output_path, 'w', encoding='utf-8') as f:
+                f.write('\n'.join(markdown_lines))
+
+            print("")
+            print("="*60)
+            print(f"[OK] Listado generado: {output_filename}")
+            print(f"     Tags: {len([p for p in filtered_patients if p.get('tag')])}")
+            print(f"     Ubicación: {output_path}")
+            print("="*60)
+
+            logger.info(f"Tag listing generated: {output_filename}")
+
+        except Exception as e:
+            print(f"[X] Error al guardar listado: {e}")
+            logger.error(f"Error saving listing: {e}")
+            return 1
+
+        return 0
+
+    # --- Modo plantilla normal: generar plantilla completa con datos clínicos ---
 
     # 4. Cargar sesiones correspondientes
     sessions_dir = config.data_dir / "sessions"
@@ -1584,8 +1641,6 @@ def cmd_note_template(args) -> int:
     # 6. Guardar archivo markdown
     output_filename = f"{datetime.now().strftime('%Y-%m-%d')}-{turno}.md"
 
-    # Crear directorio documents si no existe
-    config.documents_dir.mkdir(parents=True, exist_ok=True)
     output_path = config.documents_dir / output_filename
 
     try:
@@ -1975,6 +2030,231 @@ def cmd_seleccionar(args) -> int:
 
 
 # ============================================================================
+# INICIAR - Flujo de inicio completo
+# ============================================================================
+
+def _get_turno_by_time() -> str:
+    """
+    Determina el turno según la hora actual del día.
+    - Turno 1 (Mañana): antes de las 11:00
+    - Turno 2 (Medio día): 11:00 - 15:59
+    - Turno 3 (Tarde): 16:00 - 21:59
+    """
+    hour = datetime.now().hour
+    if hour < 11:
+        return "1"
+    elif hour < 16:
+        return "2"
+    else:
+        return "3"
+
+
+def _turno_label(turno: str) -> str:
+    """Devuelve etiqueta legible del turno."""
+    labels = {"1": "Mañana", "2": "Medio día", "3": "Tarde"}
+    return labels.get(turno, turno)
+
+
+def _run_sesiones_refresh(turno: str, interval_seconds: int = 7200):
+    """
+    Proceso en segundo plano que ejecuta hd sesiones --turno X
+    cada `interval_seconds` (default 2 horas).
+    """
+    import subprocess
+    import threading
+
+    config = get_config()
+    logger = get_logger("iniciar.refresh")
+
+    def refresh_loop():
+        while True:
+            time.sleep(interval_seconds)
+            now = datetime.now().strftime("%H:%M:%S")
+            print(f"\n[Refresh] {now} - Actualizando sesiones turno {turno}...")
+            logger.info(f"Refresh automático de sesiones turno {turno}")
+            try:
+                result = subprocess.run(
+                    [sys.executable, "-m", "hd", "sesiones", "--turno", turno],
+                    cwd=str(config.hd_dir),
+                    capture_output=True,
+                    text=True
+                )
+                if result.returncode == 0:
+                    print(f"[Refresh] Sesiones turno {turno} actualizadas correctamente")
+                    logger.info("Refresh de sesiones completado")
+                else:
+                    print(f"[Refresh] Error actualizando sesiones: {result.stderr}")
+                    logger.error(f"Refresh falló: {result.stderr}")
+            except Exception as e:
+                print(f"[Refresh] Error: {e}")
+                logger.error(f"Error en refresh: {e}")
+
+    thread = threading.Thread(target=refresh_loop, daemon=True)
+    thread.start()
+    return thread
+
+
+def cmd_iniciar(args) -> int:
+    """Comando: hd iniciar - Flujo de inicio completo del turno"""
+    config = get_config()
+    logger = get_logger(__name__)
+
+    # Verificar si patients.json existe
+    dm = DataManager()
+    patients_file = config.data_dir / "patients.json"
+    run_censo = hasattr(args, 'censo') and args.censo
+
+    if not run_censo and not patients_file.exists():
+        print("[!] No se encontró patients.json")
+        print("    Se ejecutará el censo de pacientes automáticamente.\n")
+        logger.info("patients.json no encontrado, ejecutando censo automático")
+        run_censo = True
+
+    # --- Modo censo: actualizar listado de pacientes y fichas ---
+    if run_censo:
+        print("=" * 60)
+        print("ACTUALIZACION DE CENSO DE PACIENTES")
+        print("=" * 60)
+        print("[!] Este proceso puede demorar cerca de 15 minutos")
+        print("    Se ejecutará: hd login + hd pacientes + hd fichas\n")
+        logger.info("Iniciando actualización de censo (hd login + hd pacientes + hd fichas)")
+
+        # Paso 0: Login headless
+        print("[Login] Iniciando sesión...")
+        logger.info("Censo: Login headless")
+
+        class LoginArgs:
+            headless = True
+
+        result = cmd_login(LoginArgs())
+        if result != 0:
+            print("[X] Error en login. Abortando.")
+            return result
+        print("[OK] Login completado\n")
+
+        # Paso 1: hd pacientes
+        print("[1/2] Ejecutando hd pacientes...")
+        result = cmd_pacientes(args)
+        if result != 0:
+            print("[X] Error al actualizar el censo de pacientes")
+            return result
+        print("[OK] Pacientes actualizados\n")
+
+        # Paso 2: hd fichas (preguntar al usuario)
+        print("[2/2] Actualizar fichas de pacientes")
+        print("      Este proceso puede ser largo (scrapea fichas de todos los pacientes).")
+        print("      Las fichas son necesarias para generar informes clínicos.\n")
+        response = input("      Ejecutar hd fichas ahora? (S/n): ").strip().lower()
+
+        if response == 'n' or response == 'no':
+            print("\n[!] Fichas no actualizadas.")
+            print("    Sin fichas actualizadas, algunos procesos como la generación")
+            print("    de informes clínicos podrían fallar o usar datos desactualizados.")
+            print("    Puedes actualizarlas después con: hd fichas\n")
+            logger.info("Usuario omitió actualización de fichas")
+        else:
+            print()
+            logger.info("Ejecutando hd fichas para actualizar fichas médicas")
+
+            class FichasArgs:
+                select = False
+
+            result = cmd_fichas(FichasArgs())
+            if result != 0:
+                print("[X] Error al actualizar fichas de pacientes")
+                return result
+            print("[OK] Fichas actualizadas\n")
+
+        print("[OK] Censo de pacientes actualizado correctamente")
+        print("     Ahora puedes ejecutar 'hd iniciar' para iniciar el turno")
+        logger.info("Censo actualizado exitosamente")
+        return 0
+
+    # --- Flujo normal de inicio ---
+    print("=" * 60)
+    print("HD INICIAR - Flujo de inicio del turno")
+    print("=" * 60)
+
+    # Paso 1: Login headless
+    print("\n[Paso 1/4] Login...")
+    logger.info("Paso 1: Login headless")
+
+    class LoginArgs:
+        headless = True
+
+    result = cmd_login(LoginArgs())
+    if result != 0:
+        print("[X] Error en login. Abortando.")
+        return result
+    print("[OK] Login completado\n")
+
+    # Paso 2: Sala
+    print("[Paso 2/4] Scrapeando distribución de sala...")
+    logger.info("Paso 2: Scraping sala")
+
+    class SalaArgs:
+        turno = None
+
+    result = cmd_sala(SalaArgs())
+    if result != 0:
+        print("[X] Error al scrapear sala. Abortando.")
+        return result
+    print("[OK] Sala completada\n")
+
+    # Paso 3: Determinar turno por hora
+    turno = _get_turno_by_time()
+    turno_name = _turno_label(turno)
+    print(f"[Paso 3/4] Hora actual: {datetime.now().strftime('%H:%M')}")
+    print(f"           Turno detectado: {turno} ({turno_name})")
+    logger.info(f"Paso 3: Turno detectado = {turno} ({turno_name})")
+
+    # Paso 4: Sesiones con filtro de turno
+    print(f"\n[Paso 4/4] Scrapeando sesiones turno {turno} ({turno_name})...")
+    logger.info(f"Paso 4: Scraping sesiones turno {turno}")
+
+    class SesionesArgs:
+        headless = True
+        verbose = False
+    SesionesArgs.turno = turno
+
+    result = cmd_sesiones(SesionesArgs())
+    if result != 0:
+        print("[X] Error al scrapear sesiones.")
+        return result
+    print(f"[OK] Sesiones turno {turno} completadas\n")
+
+    # Iniciar refresh en segundo plano
+    print(f"[Background] Sesiones turno {turno} se actualizarán cada 2 horas")
+    _run_sesiones_refresh(turno)
+
+    # Resumen final
+    print("=" * 60)
+    print("INICIO COMPLETADO")
+    print("=" * 60)
+    print(f"  Turno:   {turno} ({turno_name})")
+    print(f"  Hora:    {datetime.now().strftime('%H:%M')}")
+    print(f"  Refresh: sesiones cada 2 horas (en segundo plano)")
+    print()
+    print("[!] AVISO: Si hay cambios en el censo de pacientes,")
+    print("    ejecuta 'hd iniciar --censo' para actualizar pacientes y fichas.")
+    print("    Este proceso puede demorar cerca de 15 minutos.")
+    print("=" * 60)
+
+    logger.info("Flujo de inicio completado exitosamente")
+
+    # Mantener el proceso vivo para el refresh en segundo plano
+    print("\nPresiona Ctrl+C para detener el refresh en segundo plano...")
+    try:
+        while True:
+            time.sleep(60)
+    except KeyboardInterrupt:
+        print("\n[OK] Refresh detenido. Sesión activa.")
+        return 0
+
+    return 0
+
+
+# ============================================================================
 # ARGUMENT PARSER - Configuración centralizada
 # ============================================================================
 
@@ -2002,6 +2282,8 @@ def setup_argparse() -> argparse.ArgumentParser:
     p_sesiones = subparsers.add_parser('sesiones', help='Scrape sesiones individuales (usa datos de sala)')
     p_sesiones.add_argument('--headless', action='store_true', default=True,
                             help='Ejecutar en modo headless (default: True)')
+    p_sesiones.add_argument('--turno', '-t', type=str, default=None,
+                            help='Filtrar por turno (1/m/mañana, 2/md/medio, 3/t/tarde)')
     p_sesiones.add_argument('--verbose', action='store_true',
                             help='Habilitar logging verbose en consola')
 
@@ -2060,12 +2342,16 @@ def setup_argparse() -> argparse.ArgumentParser:
     p_notas.add_argument('--gui', action='store_true', default=False,
                         help='Mostrar navegador (por defecto es headless)')
 
-    # Note Template
+    # Note Template / Plantilla
     p_note_template = subparsers.add_parser('note_template',
-                                            aliases=['plantilla_nota'],
+                                            aliases=['plantilla_nota', 'plantilla'],
                                             help='Generar plantilla de notas por turno')
+    p_note_template.add_argument('--turno', '-t', type=str,
+                                help='Turno (1/2/3, m/md/t, mañana/medio/tarde)')
+    p_note_template.add_argument('--listado', action='store_true', default=False,
+                                help='Generar solo listado de tags de pacientes en sala')
     p_note_template.add_argument('resto', nargs='*',
-                                help='Turno (1/2/3) o formato antiguo t=N')
+                                help='Turno (1/2/3) o formato antiguo t=N (backward compat)')
 
     # PDF
     subparsers.add_parser('pdf', help='Gestión de PDFs')
@@ -2081,6 +2367,12 @@ def setup_argparse() -> argparse.ArgumentParser:
                                    help='Logging detallado en consola')
     p_cargar_examenes.add_argument('--gui', action='store_true',
                                    help='Mostrar navegador (por defecto headless)')
+
+    # Iniciar
+    p_iniciar = subparsers.add_parser('iniciar',
+                                       help='Flujo de inicio completo (login, sala, sesiones)')
+    p_iniciar.add_argument('--censo', action='store_true', default=False,
+                           help='Actualizar censo de pacientes y fichas (hd pacientes + hd fichas). Puede demorar ~15 min')
 
     # Config
     subparsers.add_parser('config', help='Configurar API keys')
@@ -2110,6 +2402,7 @@ COMMAND_HANDLERS = {
     'pacientes': cmd_pacientes,
     'sesiones': cmd_sesiones,
     'sala': cmd_sala,
+    'iniciar': cmd_iniciar,
     'fichas': cmd_fichas,
     'informe': cmd_informe,
     'programacion': cmd_programacion,
@@ -2117,6 +2410,7 @@ COMMAND_HANDLERS = {
     'notas': cmd_notas,
     'note_template': cmd_note_template,
     'plantilla_nota': cmd_note_template,  # Alias
+    'plantilla': cmd_note_template,  # Alias preferido
     'pdf': cmd_pdf,
     'cargar_examenes': cmd_cargar_examenes,
     'config': cmd_config,
