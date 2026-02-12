@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import List, Optional
 import logging
 
+from core.config import get_config
+
 try:
     from docx2pdf import convert
     DOCX2PDF_AVAILABLE = True
@@ -171,7 +173,8 @@ Ejemplos:
     parser.add_argument(
         '-d', '--directory',
         type=str,
-        help='Convertir todos los .docx en este directorio'
+        default=str(get_config().documents_dir),
+        help='Convertir todos los .docx en este directorio (default: ~/Documents/)'
     )
 
     parser.add_argument(

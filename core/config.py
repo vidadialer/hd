@@ -21,7 +21,7 @@ class Config:
         # Paths de datos (fuera de hd/, compartidos)
         self.data_dir = self.base_dir / "data"
         self.state_file = self.base_dir / "state.json"
-        self.documents_dir = self.base_dir / "documents"
+        self.documents_dir = Path.home() / "Documents"
         self.logs_dir = self.base_dir / "logs"
 
         # Paths de assets (dentro de hd/, independiente)
