@@ -144,8 +144,19 @@ class ExamenesMapper:
         # Mapear datos
         result = {}
         for csv_col, input_name in self.COLUMN_MAPPING.items():
+            # Skip if column doesn't exist in DataFrame
+            if csv_col not in self.df.columns:
+                continue
+
             # Obtener valor de la columna
-            value = row.get(csv_col, "")
+            value = row[csv_col]
+
+            # Handle case where value might be a Series (shouldn't happen but defensive)
+            if isinstance(value, pd.Series):
+                if value.empty:
+                    value = ""
+                else:
+                    value = value.iloc[0]
 
             # Convertir NaN a string vacío
             if pd.isna(value):

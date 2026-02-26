@@ -1338,7 +1338,7 @@ def cmd_notas(args) -> int:
                 if not args.include_absent:
                     # Esperar a que el contenedor de registro esté presente
                     try:
-                        page.wait_for_selector("#registro_hemodialisis_container", state="visible", timeout=5000)
+                        page.wait_for_selector("#registro_hemodialisis_container", state="visible", timeout=15000)
                     except:
                         print("  [!] Paciente ausente (contenedor no encontrado) - Omitiendo")
                         logger.info(f"Patient {rut} skipped: registro container not found")
@@ -1521,7 +1521,7 @@ def cmd_note_template(args) -> int:
             print("="*60)
             print(f"[OK] Listado generado: {output_filename}")
             print(f"     Tags: {len([p for p in filtered_patients if p.get('tag')])}")
-            print(f"     Ubicación: {output_path}")
+            print(f"     Ubicación: {output_path.as_uri()}")
             print("="*60)
 
             logger.info(f"Tag listing generated: {output_filename}")
@@ -1661,7 +1661,7 @@ def cmd_note_template(args) -> int:
         print(f"     Pacientes procesados: {patients_processed}")
         if patients_missing > 0:
             print(f"     Pacientes sin sesión: {patients_missing}")
-        print(f"     Ubicación: {output_path}")
+        print(f"     Ubicación: {file_uri}")
         print("="*60)
 
         logger.info(f"Template generated: {output_filename} ({patients_processed} patients)")
