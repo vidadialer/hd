@@ -44,3 +44,20 @@ entrega-turno.docx
 # Gemini CLI
 .gemini/
 GEMINI.md
+
+# Virtualenv created inside repo (exclude the `hd/` folder only)
+# Local Python environment directory (common names)
+/hd/
+
+# Templates (no commitear plantillas)
+assets/templates/
+templates/
+
+# Environment and secrets
+.env
+.env.*
+.python-version
+
+# Logs and local cache
+*.log
+pip-delete-this-directory.txt
